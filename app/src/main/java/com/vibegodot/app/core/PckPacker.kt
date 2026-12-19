@@ -8,7 +8,7 @@ import java.security.MessageDigest
 
 /**
  * Packs a directory tree into a standalone Godot 4.3 PCK (format version 2) file
- * so Android `org.godotengine:godot:4.3.0.stable` can mount it via `--main-pack`.
+ * with incremental manifest caching and 4-byte aligned file data offsets.
  */
 object PckPacker {
     private const val PACK_HEADER_MAGIC = 0x43504447 // "GDPC" little-endian
@@ -25,16 +25,28 @@ object PckPacker {
         val paddedPathBytes: ByteArray,
         val relativeOffset: Long,
         val size: Long,
-        val md5: ByteArray
+        val md5: ByteArray,
+        val padAfter: Int
     )
 
-    fun packDirectory(sourceDir: File, outputPck: File): File {
+    data class PackResult(val pckFile: File, val cacheHit: Boolean, val fileCount: Int)
+
+    fun packDirectory(sourceDir: File, outputPck: File, forceRebuild: Boolean = false): PackResult {
         require(sourceDir.isDirectory) { "Project directory does not exist: ${sourceDir.absolutePath}" }
 
         val files = sourceDir.walkTopDown()
             .filter { it.isFile }
             .sortedBy { it.relativeTo(sourceDir).path.replace(File.separatorChar, '/') }
             .toList()
+
+        val manifestHash = computeManifestHash(sourceDir, files)
+        val metaFile = File(outputPck.parentFile, "${outputPck.name}.meta")
+        if (!forceRebuild && outputPck.exists() && outputPck.length() > 100L && metaFile.exists()) {
+            val cached = runCatching { metaFile.readText(Charsets.UTF_8).trim() }.getOrNull()
+            if (cached == manifestHash) {
+                return PackResult(outputPck, cacheHit = true, fileCount = files.size)
+            }
+        }
 
         val entries = ArrayList<Entry>(files.size)
         var currentOffset = 0L
@@ -47,15 +59,15 @@ object PckPacker {
             val paddedPath = rawPathBytes.copyOf(paddedLen)
 
             val size = file.length()
+            val padAfter = ((4 - (size % 4).toInt()) % 4)
             val md5 = computeMd5(file)
-            entries.add(Entry(file, paddedPath, currentOffset, size, md5))
+            entries.add(Entry(file, paddedPath, currentOffset, size, md5, padAfter))
 
             // Entry layout: uint32 pathLen + paddedPath + uint64 ofs + uint64 size + 16-byte md5 + uint32 flags
             dirTableSize += 4L + paddedLen + 8L + 8L + 16L + 4L
-            currentOffset += size
+            currentOffset += size + padAfter
         }
 
-        // Fixed header: magic(4) + ver(4) + maj(4) + min(4) + patch(4) + flags(4) + fileBase(8) + reserved(64) + fileCount(4) = 100 bytes
         val headerSize = 4L + 4L + 4L + 4L + 4L + 4L + 8L + (RESERVED_INTS * 4L) + 4L
         val fileBase = headerSize + dirTableSize
 
@@ -91,6 +103,7 @@ object PckPacker {
             }
 
             val copyBuf = ByteArray(64 * 1024)
+            val zeros = ByteArray(4)
             for (entry in entries) {
                 entry.file.inputStream().use { input ->
                     while (true) {
@@ -98,6 +111,9 @@ object PckPacker {
                         if (read <= 0) break
                         out.write(copyBuf, 0, read)
                     }
+                }
+                if (entry.padAfter > 0) {
+                    out.write(zeros, 0, entry.padAfter)
                 }
             }
             out.flush()
@@ -110,7 +126,18 @@ object PckPacker {
             tmpFile.copyTo(outputPck, overwrite = true)
             tmpFile.delete()
         }
-        return outputPck
+        runCatching { metaFile.writeText(manifestHash, Charsets.UTF_8) }
+        return PackResult(outputPck, cacheHit = false, fileCount = entries.size)
+    }
+
+    private fun computeManifestHash(root: File, files: List<File>): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        for (file in files) {
+            val rel = file.relativeTo(root).path.replace(File.separatorChar, '/')
+            val line = "$rel:${file.length()}:${file.lastModified()}\n"
+            md.update(line.toByteArray(Charsets.UTF_8))
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun computeMd5(file: File): ByteArray {

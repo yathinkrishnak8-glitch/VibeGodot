@@ -12,8 +12,8 @@ android {
         applicationId = "com.vibegodot.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.2.0"
+        versionCode = 6
+        versionName = "0.3.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -29,6 +29,21 @@ android {
         }
     }
 
+    signingConfigs {
+        val ksPath = System.getenv("VIBEGODOT_KEYSTORE_PATH")
+        val ksPass = System.getenv("VIBEGODOT_STORE_PASSWORD")
+        val keyAliasEnv = System.getenv("VIBEGODOT_KEY_ALIAS")
+        val keyPass = System.getenv("VIBEGODOT_KEY_PASSWORD")
+        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !keyAliasEnv.isNullOrBlank() && !keyPass.isNullOrBlank() && file(ksPath).exists()) {
+            create("persistentRelease") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = keyAliasEnv
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -37,8 +52,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Milestone 1 CI verification signing; replace with release keystore secret for distribution.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("persistentRelease")
+                ?: signingConfigs.getByName("debug")
         }
         debug {
             isMinifyEnabled = false
@@ -72,7 +87,9 @@ android {
                 "META-INF/io.netty.versions.properties",
                 "META-INF/DEPENDENCIES",
                 "META-INF/LICENSE*",
-                "META-INF/NOTICE*"
+                "META-INF/NOTICE*",
+                "META-INF/native-image/**",
+                "org/fusesource/**"
             )
         }
     }

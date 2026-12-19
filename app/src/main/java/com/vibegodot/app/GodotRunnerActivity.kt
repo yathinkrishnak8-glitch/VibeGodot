@@ -145,6 +145,7 @@ class GodotRunnerActivity : GodotActivity() {
                 }
                 if (target.exists()) target.delete()
                 tmp.renameTo(target)
+                ProjectWorkspace.saveCaptureHistory(this, target.readBytes())
                 ProjectWorkspace.captureRequestFile(this).delete()
                 Log.i(TAG, "Saved viewport screenshot (${target.length()} bytes)")
             } catch (e: Exception) {

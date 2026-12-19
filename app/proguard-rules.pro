@@ -23,9 +23,14 @@
 -keep public class com.vibegodot.app.GodotRunnerActivity
 -keep public class com.vibegodot.app.mcp.McpForegroundService
 
-# Ktor CIO & Coroutines
--keep class io.ktor.** { *; }
--keep class kotlinx.coroutines.** { *; }
+# Ktor CIO & Coroutines (targeted keeps so R8 can tree-shake unused classes)
+-keep class io.ktor.server.cio.** { *; }
+-keep class io.ktor.server.engine.ApplicationEngineFactory { *; }
+-keep class * implements kotlinx.coroutines.internal.MainDispatcherFactory { *; }
+-keep class * implements kotlinx.coroutines.CoroutineExceptionHandler { *; }
+-keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
+-keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+-keep class kotlin.coroutines.jvm.internal.BaseContinuationImpl { *; }
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations
 
 -dontwarn io.ktor.**
@@ -37,3 +42,4 @@
 -dontwarn org.eclipse.jetty.**
 -dontwarn com.typesafe.config.**
 -dontwarn kotlin.reflect.**
+-dontwarn org.fusesource.**

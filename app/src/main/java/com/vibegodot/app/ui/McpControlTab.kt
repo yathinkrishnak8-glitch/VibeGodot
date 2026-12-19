@@ -1,0 +1,363 @@
+package com.vibegodot.app.ui
+
+import android.graphics.BitmapFactory
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vibegodot.app.core.ProjectManager
+import com.vibegodot.app.core.ProjectSummary
+import com.vibegodot.app.core.ProjectWorkspace
+import com.vibegodot.app.core.TerminalLogBuffer
+import com.vibegodot.app.mcp.McpState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@Composable
+fun McpControlTab(
+    onToggleServer: (Boolean) -> Unit,
+    onToggleWakeLock: (Boolean) -> Unit,
+    onRunScene: (String) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val state by McpState.state.collectAsStateWithLifecycle()
+    val endpoint = "http://${state.host}:${state.port}/mcp"
+
+    var projects by remember { mutableStateOf<List<ProjectSummary>>(emptyList()) }
+    var captures by remember { mutableStateOf<List<File>>(emptyList()) }
+    var showNewProjectDialog by remember { mutableStateOf(false) }
+    var newProjectName by remember { mutableStateOf("") }
+
+    fun refreshMeta() {
+        projects = ProjectManager.listProjects(context)
+        captures = ProjectWorkspace.listCaptures(context)
+    }
+
+    LaunchedEffect(state.workspaceVersion, state.requestCount) {
+        refreshMeta()
+    }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val slug = ProjectManager.activeSlug(context)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        ProjectManager.exportProjectZip(context, slug, out)
+                    } ?: error("Cannot open output stream")
+                }
+            }
+            result.onSuccess {
+                onShowMessage("Exported $slug.zip")
+                TerminalLogBuffer.append("[Projects] Exported $slug.zip")
+            }.onFailure {
+                onShowMessage("Export failed: ${it.message}")
+            }
+        }
+    }
+
+    val importZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    var name = "imported"
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) name = c.getString(idx).removeSuffix(".zip")
+                        }
+                    }
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        ProjectManager.importProjectZip(context, name, input)
+                    } ?: error("Cannot open zip stream")
+                }
+            }
+            result.onSuccess { slug ->
+                McpState.notifyWorkspaceChanged()
+                refreshMeta()
+                onShowMessage("Imported project '$slug'")
+            }.onFailure {
+                onShowMessage("Import failed: ${it.message}")
+            }
+        }
+    }
+
+    if (showNewProjectDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewProjectDialog = false },
+            title = { Text("New Project") },
+            text = {
+                OutlinedTextField(
+                    value = newProjectName,
+                    onValueChange = { newProjectName = it },
+                    label = { Text("Project name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (newProjectName.isNotBlank()) {
+                        runCatching { ProjectManager.createProject(context, newProjectName) }
+                            .onSuccess { slug ->
+                                McpState.notifyWorkspaceChanged()
+                                refreshMeta()
+                                newProjectName = ""
+                                showNewProjectDialog = false
+                                onShowMessage("Created '$slug'")
+                            }
+                            .onFailure { onShowMessage(it.message ?: "Failed") }
+                    }
+                }) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewProjectDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("MCP HTTP Server", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (state.isServerRunning) "Listening on port ${state.port}" else "Stopped",
+                            color = if (state.isServerRunning) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    Switch(checked = state.isServerRunning, onCheckedChange = onToggleServer)
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(endpoint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+                    IconButton(onClick = {
+                        clipboard.setText(AnnotatedString(endpoint))
+                        onShowMessage("Copied MCP endpoint")
+                    }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy URL")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Keep CPU Awake (WakeLock)", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Holds PARTIAL_WAKE_LOCK while MCP server runs",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = state.wakeLockEnabled, onCheckedChange = onToggleWakeLock)
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Projects", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row {
+                        IconButton(onClick = { showNewProjectDialog = true }) {
+                            Icon(Icons.Default.Add, contentDescription = "New project")
+                        }
+                        IconButton(onClick = { importZipLauncher.launch(arrayOf("application/zip", "*/*")) }) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Import zip")
+                        }
+                        IconButton(onClick = {
+                            val slug = ProjectManager.activeSlug(context)
+                            exportZipLauncher.launch("$slug.zip")
+                        }) {
+                            Icon(Icons.Default.Download, contentDescription = "Export zip")
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    projects.forEach { proj ->
+                        FilterChip(
+                            selected = proj.isActive,
+                            onClick = {
+                                if (!proj.isActive) {
+                                    ProjectManager.switchProject(context, proj.slug)
+                                    McpState.notifyWorkspaceChanged()
+                                    refreshMeta()
+                                    onShowMessage("Switched to '${proj.slug}'")
+                                }
+                            },
+                            label = { Text("${proj.slug} (${proj.fileCount})") }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onRunScene(state.activeScene) }) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Run Scene")
+                    }
+                    OutlinedButton(onClick = {
+                        ProjectWorkspace.ensureSeeded(context, forceReset = true)
+                        McpState.notifyWorkspaceChanged()
+                        refreshMeta()
+                        onShowMessage("Project reset to starter")
+                    }) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Reset")
+                    }
+                }
+            }
+        }
+
+        if (captures.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Recent Viewport Captures (${captures.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        captures.take(6).forEach { file ->
+                            val bmp = remember(file.absolutePath, file.lastModified()) {
+                                runCatching {
+                                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                    BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+                                }.getOrNull()
+                            }
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = file.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(width = 110.dp, height = 74.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.Black)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("AI Tools (33 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("Requests: ${state.requestCount} • Last: ${state.lastRequestSummary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.height(2.dp))
+                listOf(
+                    "Files: list, read, write, write_gdscript, delete, move, search, upload_asset",
+                    "Projects: list/create/switch/delete_project, get_project_info, reset",
+                    "Safety: validate_project, list_snapshots, rollback_snapshot",
+                    "Models: inspect_model, preview_model (GLB v2 + OBJ)",
+                    "Scene: create_scene, update_level_json, run_scene, stop_scene",
+                    "Runtime (VibeBridge :8766): scene_tree, stats, get/set_node, move_camera, eval",
+                    "Logs & Vision: get/clear_terminal_logs, capture_viewport, list_captures"
+                ).forEach { line ->
+                    Text("• $line", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                }
+            }
+        }
+    }
+}

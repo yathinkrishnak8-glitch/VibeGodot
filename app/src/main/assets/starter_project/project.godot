@@ -9,6 +9,10 @@ config/name="VibeGodot Starter"
 run/main_scene="res://main.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
 
+[autoload]
+
+VibeBridge="*res://VibeBridge.gd"
+
 [display]
 
 window/size/viewport_width=1280

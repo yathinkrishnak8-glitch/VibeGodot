@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -36,10 +36,29 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
+      - name: Decode optional persistent signing keystore
+        env:
+          KS_B64: ${{ secrets.VIBEGODOT_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.VIBEGODOT_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.VIBEGODOT_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.VIBEGODOT_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            KS_FILE="$RUNNER_TEMP/vibegodot_release.jks"
+            echo "$KS_B64" | base64 --decode > "$KS_FILE"
+            echo "VIBEGODOT_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "VIBEGODOT_STORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "VIBEGODOT_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "VIBEGODOT_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=persistent" >> "$GITHUB_ENV"
+          else
+            echo "SIGNING_MODE=debug-fallback" >> "$GITHUB_ENV"
+          fi
+
       - name: Build arm64-v8a Release APK
         run: gradle --stacktrace :app:assembleRelease
 
-      - name: Verify APK size (< 100 MB) and ABI
+      - name: Verify APK size (< 100 MB), ABI, and exclusions
         run: |
           APK=$(find app/build/outputs/apk/release -name "*arm64-v8a*.apk" | head -n 1)
           if [ -z "$APK" ]; then
@@ -55,8 +74,21 @@ jobs:
             echo "ERROR: APK exceeds 100 MB limit (${SIZE_MB} MB)"
             exit 1
           fi
-          echo "ABIs inside APK:"
-          unzip -l "$APK" | awk '/^.*lib\//{print $4}' | cut -d/ -f2 | sort -u
+          ABIS=$(unzip -l "$APK" | awk '/^.*lib\//{print $4}' | cut -d/ -f2 | sort -u | tr '\n' ' ')
+          DEX_BYTES=$(unzip -l "$APK" | awk '/classes\.dex$/{print $1}' | head -n 1)
+          DEX_MB=$(awk "BEGIN { printf \"%.2f\", ${DEX_BYTES:-0} / (1024 * 1024) }")
+          JANSI_COUNT=$(unzip -l "$APK" | grep -c "jansi" || true)
+          echo "ABIs inside APK: $ABIS"
+          echo "classes.dex raw size: ${DEX_MB} MB"
+          echo "jansi entries: $JANSI_COUNT"
+          {
+            echo "### VibeGodot Build Summary"
+            echo "- **APK**: \`${SIZE_MB} MB\` (limit: 100 MB)"
+            echo "- **classes.dex (raw)**: \`${DEX_MB} MB\`"
+            echo "- **ABIs**: \`${ABIS}\`"
+            echo "- **jansi entries**: \`${JANSI_COUNT}\`"
+            echo "- **Signing mode**: \`${SIGNING_MODE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -64,3 +96,7 @@ jobs:
           name: vibegodot-arm64-v8a-release
           path: app/build/outputs/apk/release/*arm64-v8a*.apk
           retention-days: 14
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/vibegodot_release.jks"
