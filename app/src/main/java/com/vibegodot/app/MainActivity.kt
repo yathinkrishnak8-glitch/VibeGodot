@@ -4,15 +4,18 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.util.Base64
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -100,10 +103,12 @@ import com.vibegodot.app.core.TerminalLogBuffer
 import com.vibegodot.app.mcp.McpForegroundService
 import com.vibegodot.app.mcp.McpState
 import com.vibegodot.app.ui.VibeGodotTheme
+import com.vibegodot.app.viewer.GlbMeshData
+import com.vibegodot.app.viewer.GlbParser
+import com.vibegodot.app.viewer.GlbPreviewPane
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
 
@@ -587,19 +592,15 @@ private fun ScriptEditorTab(
 @Composable
 private fun ModelViewerTab() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val sculptGlUrl = "https://stephaneginier.com/sculptgl/"
-
-    val viewerHtml = remember {
-        context.assets.open("viewer/index.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
-    }
 
     var mode by rememberSaveable { mutableStateOf("local") }
     var glbFiles by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedGlb by remember { mutableStateOf<String?>(null) }
+    var currentMesh by remember { mutableStateOf<GlbMeshData>(GlbParser.defaultCube()) }
+    var meshError by remember { mutableStateOf<String?>(null) }
+
     var loadProgress by remember { mutableIntStateOf(0) }
-    var isLocalPageReady by remember { mutableStateOf(false) }
-    var lastLoadedMode by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webViewKey by remember { mutableIntStateOf(0) }
@@ -612,64 +613,42 @@ private fun ModelViewerTab() {
         }
     }
 
-    fun loadViewerMode(wv: WebView, targetMode: String, force: Boolean = false) {
-        if (!force && lastLoadedMode == targetMode) return
-        lastLoadedMode = targetMode
-        errorMessage = null
-        loadProgress = 10
-        if (targetMode == "sculptgl") {
-            isLocalPageReady = false
-            wv.loadUrl(sculptGlUrl)
-        } else {
-            isLocalPageReady = false
-            wv.loadDataWithBaseURL("https://localhost/", viewerHtml, "text/html", "UTF-8", null)
-        }
-    }
-
-    fun injectSelectedGlb(wv: WebView, relPath: String?) {
-        if (relPath == null) {
-            wv.evaluateJavascript("window.showDefaultPreview && window.showDefaultPreview();", null)
-            return
-        }
-        scope.launch {
-            val payload = withContext(Dispatchers.IO) {
-                runCatching {
-                    val file = ProjectWorkspace.resolveSafePath(context, relPath)
-                    Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-                }.getOrNull()
-            }
-            if (payload != null) {
-                val safeName = JSONObject.quote(relPath.substringAfterLast('/'))
-                wv.evaluateJavascript("window.loadGlbBase64 && window.loadGlbBase64($safeName, '$payload');", null)
-            } else {
-                TerminalLogBuffer.append("[Viewer] Failed to read res://$relPath")
-            }
-        }
-    }
-
     LaunchedEffect(Unit) {
         refreshGlbList()
     }
 
-    LaunchedEffect(mode) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        loadViewerMode(wv, mode)
-    }
-
-    LaunchedEffect(isLocalPageReady, selectedGlb, mode) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (mode == "local" && isLocalPageReady) {
-            injectSelectedGlb(wv, selectedGlb)
+    LaunchedEffect(selectedGlb) {
+        val rel = selectedGlb
+        if (rel == null) {
+            meshError = null
+            currentMesh = GlbParser.defaultCube()
+            return@LaunchedEffect
+        }
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = ProjectWorkspace.resolveSafePath(context, rel)
+                GlbParser.parseFile(file)
+            }
+        }
+        result.onSuccess {
+            meshError = null
+            currentMesh = it
+        }.onFailure {
+            meshError = "Failed to parse $rel: ${it.message}"
+            TerminalLogBuffer.append("[Viewer] GLB parse failed for $rel: ${it.message}")
+            currentMesh = GlbParser.defaultCube()
         }
     }
 
-    DisposableEffect(webViewKey) {
+    DisposableEffect(mode, webViewKey) {
         onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
+            if (mode == "sculptgl") {
+                webViewRef?.apply {
+                    stopLoading()
+                    destroy()
+                }
+                webViewRef = null
             }
-            webViewRef = null
         }
     }
 
@@ -688,19 +667,34 @@ private fun ModelViewerTab() {
             )
             FilterChip(
                 selected = mode == "sculptgl",
-                onClick = { mode = "sculptgl" },
+                onClick = {
+                    errorMessage = null
+                    mode = "sculptgl"
+                },
                 label = { Text("SculptGL (Web)") }
             )
             Spacer(modifier = Modifier.weight(1f))
             IconButton(onClick = {
                 refreshGlbList()
-                webViewRef?.let { loadViewerMode(it, mode, force = true) }
+                if (mode == "sculptgl") {
+                    errorMessage = null
+                    loadProgress = 10
+                    if (rendererCrashed) {
+                        webViewKey++
+                    } else {
+                        webViewRef?.loadUrl(sculptGlUrl)
+                    }
+                } else {
+                    val cur = selectedGlb
+                    selectedGlb = null
+                    selectedGlb = cur
+                }
             }) {
                 Icon(Icons.Default.Refresh, contentDescription = "Reload viewer")
             }
         }
 
-        if (mode == "local" && glbFiles.isNotEmpty()) {
+        if (mode == "local") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -721,151 +715,188 @@ private fun ModelViewerTab() {
                     )
                 }
             }
-        }
 
-        if (loadProgress in 1..99) {
-            LinearProgressIndicator(
-                progress = { loadProgress / 100f },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        ) {
-            key(webViewKey) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            setBackgroundColor(android.graphics.Color.parseColor("#0F1117"))
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.allowFileAccess = false
-                            settings.allowContentAccess = false
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            settings.setSupportZoom(false)
-                            settings.builtInZoomControls = false
-                            settings.displayZoomControls = false
-                            settings.mediaPlaybackRequiresUserGesture = false
-                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            settings.cacheMode = WebSettings.LOAD_DEFAULT
-
-                            setOnTouchListener { v, event ->
-                                when (event.actionMasked) {
-                                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
-                                        v.parent?.requestDisallowInterceptTouchEvent(true)
-                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                                }
-                                false
-                            }
-
-                            webViewClient = object : WebViewClient() {
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    loadProgress = 100
-                                    if (mode == "local" && url?.startsWith("https://localhost/") == true) {
-                                        isLocalPageReady = true
-                                    }
-                                }
-
-                                override fun onReceivedError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    error: WebResourceError?
-                                ) {
-                                    if (request?.isForMainFrame == true) {
-                                        val desc = error?.description?.toString() ?: "Load error"
-                                        errorMessage = "Could not load ${request.url}: $desc"
-                                        loadProgress = 0
-                                        TerminalLogBuffer.append("[Viewer] Error: $desc")
-                                    }
-                                }
-
-                                override fun onRenderProcessGone(
-                                    view: WebView?,
-                                    detail: RenderProcessGoneDetail?
-                                ): Boolean {
-                                    rendererCrashed = true
-                                    errorMessage = "WebView renderer crashed — tap Retry"
-                                    TerminalLogBuffer.append("[Viewer] Renderer process gone")
-                                    return true
-                                }
-                            }
-
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    loadProgress = newProgress
-                                }
-
-                                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                    consoleMessage?.let {
-                                        if (it.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                            TerminalLogBuffer.append("[Viewer JS] ${it.message()}")
-                                        }
-                                    }
-                                    return true
-                                }
-                            }
-
-                            webViewRef = this
-                            rendererCrashed = false
-                            loadViewerMode(this, mode, force = true)
-                        }
-                    }
+            meshError?.let { err ->
+                Text(
+                    text = err,
+                    color = Color(0xFFFF6B6B),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
 
-            errorMessage?.let { msg ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xEE0F1117))
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "Viewer unavailable",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = {
-                                errorMessage = null
-                                if (rendererCrashed) {
-                                    lastLoadedMode = null
-                                    webViewKey++
-                                } else {
-                                    webViewRef?.let { loadViewerMode(it, mode, force = true) }
+            GlbPreviewPane(
+                mesh = currentMesh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+        } else {
+            if (loadProgress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { loadProgress / 100f },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                key(webViewKey) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                setBackgroundColor(android.graphics.Color.parseColor("#0F1117"))
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.setSupportZoom(false)
+                                settings.builtInZoomControls = false
+                                settings.displayZoomControls = false
+                                settings.mediaPlaybackRequiresUserGesture = false
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                settings.cacheMode = WebSettings.LOAD_DEFAULT
+
+                                setOnTouchListener { v, event ->
+                                    when (event.actionMasked) {
+                                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                                            v.parent?.requestDisallowInterceptTouchEvent(false)
+                                    }
+                                    false
                                 }
-                            }) {
-                                Text("Retry")
+
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                        loadProgress = 15
+                                        TerminalLogBuffer.append("[Viewer] Loading $url")
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        loadProgress = 100
+                                        TerminalLogBuffer.append("[Viewer] Loaded $url")
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            val desc = error?.description?.toString() ?: "Load error"
+                                            errorMessage = "Could not load SculptGL: $desc"
+                                            loadProgress = 0
+                                            TerminalLogBuffer.append("[Viewer] Error: $desc")
+                                        }
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        errorResponse: WebResourceResponse?
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            val code = errorResponse?.statusCode ?: 0
+                                            errorMessage = "SculptGL HTTP $code"
+                                            loadProgress = 0
+                                            TerminalLogBuffer.append("[Viewer] HTTP $code on ${request.url}")
+                                        }
+                                    }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?
+                                    ): Boolean {
+                                        rendererCrashed = true
+                                        errorMessage = "WebView renderer crashed — tap Retry"
+                                        TerminalLogBuffer.append("[Viewer] Renderer process gone")
+                                        return true
+                                    }
+                                }
+
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        loadProgress = newProgress
+                                    }
+
+                                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                        consoleMessage?.let {
+                                            if (it.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                                TerminalLogBuffer.append("[Viewer JS] ${it.message()}")
+                                            }
+                                        }
+                                        return true
+                                    }
+                                }
+
+                                webViewRef = this
+                                rendererCrashed = false
+                                onResume()
+                                resumeTimers()
+                                post { loadUrl(sculptGlUrl) }
                             }
-                            if (mode != "local") {
-                                OutlinedButton(onClick = {
+                        }
+                    )
+                }
+
+                errorMessage?.let { msg ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xEE0F1117))
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "SculptGL unavailable",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
                                     errorMessage = null
                                     if (rendererCrashed) {
-                                        lastLoadedMode = null
-                                        mode = "local"
                                         webViewKey++
                                     } else {
-                                        mode = "local"
+                                        webViewRef?.loadUrl(sculptGlUrl)
                                     }
                                 }) {
-                                    Text("Back to GLB Preview")
+                                    Text("Retry")
                                 }
+                                OutlinedButton(onClick = {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sculptGlUrl)))
+                                    }
+                                }) {
+                                    Text("Browser")
+                                }
+                            }
+                            OutlinedButton(onClick = {
+                                errorMessage = null
+                                mode = "local"
+                            }) {
+                                Text("Back to GLB Preview")
                             }
                         }
                     }
