@@ -5,15 +5,15 @@
 -keep class org.godotengine.** { *; }
 -keep class ** extends org.godotengine.godot.plugin.GodotPlugin { *; }
 
--keepclasseswithmembernames class * {
+-keepclasseswithmembers class * {
     native <methods>;
 }
 
--keepclasseswithmembernames class * {
+-keepclasseswithmembers class * {
     public <init>(android.content.Context, android.util.AttributeSet);
 }
 
--keepclasseswithmembernames class * {
+-keepclasseswithmembers class * {
     public <init>(android.content.Context);
 }
 
