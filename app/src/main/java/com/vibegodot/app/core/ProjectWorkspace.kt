@@ -10,10 +10,19 @@ import java.io.IOException
 object ProjectWorkspace {
     private const val STARTER_ASSET_ROOT = "starter_project"
     private const val PROJECT_DIR_NAME = "project"
+    private const val PROJECT_PCK_NAME = "project.pck"
     private const val VIEWPORT_FILE_NAME = "mcp_viewport.png"
     private const val CAPTURE_REQUEST_FLAG = "mcp_capture.req"
 
     fun projectDir(context: Context): File = File(context.filesDir, PROJECT_DIR_NAME)
+
+    fun projectPckFile(context: Context): File = File(context.filesDir, PROJECT_PCK_NAME)
+
+    @Synchronized
+    fun buildProjectPck(context: Context): File {
+        val root = ensureSeeded(context)
+        return PckPacker.packDirectory(root, projectPckFile(context))
+    }
 
     fun viewportFile(context: Context): File = File(context.filesDir, VIEWPORT_FILE_NAME)
 

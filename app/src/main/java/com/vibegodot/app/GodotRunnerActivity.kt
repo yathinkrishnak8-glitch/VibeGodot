@@ -46,15 +46,15 @@ class GodotRunnerActivity : GodotActivity() {
     }
 
     override fun getCommandLine(): List<String> {
-        val projectDir = ProjectWorkspace.ensureSeeded(this)
+        val pckFile = ProjectWorkspace.buildProjectPck(this)
         val args = mutableListOf(
-            "--path",
-            projectDir.absolutePath
+            "--main-pack",
+            pckFile.absolutePath
         )
         if (scenePath.isNotBlank()) {
             args.add(scenePath)
         }
-        Log.i(TAG, "Godot command line: $args")
+        Log.i(TAG, "Godot command line: $args (${pckFile.length()} bytes)")
         return args
     }
 
