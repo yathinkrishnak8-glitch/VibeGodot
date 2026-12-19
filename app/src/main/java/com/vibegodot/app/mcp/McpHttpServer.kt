@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.Log
 import com.vibegodot.app.core.ProjectWorkspace
 import com.vibegodot.app.core.TerminalLogBuffer
+import com.vibegodot.app.viewer.GlbParser
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.cio.CIO
@@ -27,6 +28,7 @@ class McpHttpServer(
     private val host: String = McpState.DEFAULT_HOST,
     private val port: Int = McpState.DEFAULT_PORT,
     private val onRunScene: (String) -> Unit,
+    private val onStopScene: () -> Unit = {},
     private val onRequestViewportCapture: () -> Unit
 ) {
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
@@ -42,6 +44,7 @@ class McpHttpServer(
                     val payload = JSONObject()
                         .put("ok", true)
                         .put("server", "vibegodot-mcp")
+                        .put("version", "0.2.0")
                         .put("endpoint", "http://$host:$port/mcp")
                     call.respondText(payload.toString(), ContentType.Application.Json, HttpStatusCode.OK)
                 }
@@ -90,7 +93,6 @@ class McpHttpServer(
                 return rpcError(requestId, -32600, "Missing JSON-RPC method")
             }
 
-            // Per JSON-RPC 2.0 / MCP Streamable HTTP: notifications (no id) get 202 Accepted.
             if (!hasId || method.startsWith("notifications/")) {
                 TerminalLogBuffer.append("[MCP] <- $method (notification)")
                 return null
@@ -107,7 +109,7 @@ class McpHttpServer(
                         "serverInfo",
                         JSONObject()
                             .put("name", "vibegodot-mcp")
-                            .put("version", "0.1.2")
+                            .put("version", "0.2.0")
                     )
 
                 "ping" -> JSONObject().put("ok", true)
@@ -120,16 +122,26 @@ class McpHttpServer(
                     callTool(toolName, arguments)
                 }
 
-                // Direct JSON-RPC tool method convenience
+                // Direct JSON-RPC method convenience for all tools
                 "write_file",
                 "write_gdscript",
                 "read_file",
                 "delete_file",
+                "rename_or_move_file",
+                "search_project_files",
                 "upload_asset",
+                "list_project_files",
+                "get_project_info",
+                "inspect_model",
+                "preview_model",
+                "create_scene",
+                "update_level_json",
                 "run_scene",
+                "stop_scene",
+                "reset_starter_project",
                 "get_terminal_logs",
-                "capture_viewport",
-                "list_project_files" -> callTool(method, params)
+                "clear_terminal_logs",
+                "capture_viewport" -> callTool(method, params)
 
                 else -> return rpcError(requestId, -32601, "Unknown method: $method")
             }
@@ -157,28 +169,25 @@ class McpHttpServer(
             "write_file", "write_gdscript" -> {
                 val path = args.optString("path", if (name == "write_gdscript") "MapLoader.gd" else "")
                 val content = args.optString("content", "")
-                if (path.isBlank()) {
-                    throw IllegalArgumentException("Missing required argument: path")
-                }
+                if (path.isBlank()) throw IllegalArgumentException("Missing required argument: path")
                 val file = withContext(Dispatchers.IO) {
                     ProjectWorkspace.writeTextFile(context, path, content)
                 }
+                McpState.notifyWorkspaceChanged()
                 val normalized = ProjectWorkspace.normalizeRelativePath(path)
-                val msg = "Wrote ${content.toByteArray(Charsets.UTF_8).size} bytes to res://$normalized"
-                TerminalLogBuffer.append("[MCP] $msg")
+                val bytes = content.toByteArray(Charsets.UTF_8).size
+                TerminalLogBuffer.append("[MCP] Wrote $bytes bytes to res://$normalized")
                 textOutput = JSONObject()
                     .put("ok", true)
                     .put("path", "res://$normalized")
                     .put("absolutePath", file.absolutePath)
-                    .put("bytes", content.toByteArray(Charsets.UTF_8).size)
+                    .put("bytes", bytes)
                     .toString()
             }
 
             "read_file" -> {
                 val path = args.optString("path", "")
-                if (path.isBlank()) {
-                    throw IllegalArgumentException("Missing required argument: path")
-                }
+                if (path.isBlank()) throw IllegalArgumentException("Missing required argument: path")
                 val content = withContext(Dispatchers.IO) {
                     ProjectWorkspace.readTextFile(context, path)
                 }
@@ -192,18 +201,48 @@ class McpHttpServer(
 
             "delete_file" -> {
                 val path = args.optString("path", "")
-                if (path.isBlank()) {
-                    throw IllegalArgumentException("Missing required argument: path")
-                }
+                if (path.isBlank()) throw IllegalArgumentException("Missing required argument: path")
                 val deleted = withContext(Dispatchers.IO) {
                     ProjectWorkspace.deleteFile(context, path)
                 }
+                McpState.notifyWorkspaceChanged()
                 val normalized = ProjectWorkspace.normalizeRelativePath(path)
                 TerminalLogBuffer.append("[MCP] Delete res://$normalized -> $deleted")
                 textOutput = JSONObject()
                     .put("ok", true)
                     .put("path", "res://$normalized")
                     .put("deleted", deleted)
+                    .toString()
+            }
+
+            "rename_or_move_file" -> {
+                val fromPath = args.optString("from_path", "")
+                val toPath = args.optString("to_path", "")
+                if (fromPath.isBlank() || toPath.isBlank()) {
+                    throw IllegalArgumentException("Missing required arguments: from_path, to_path")
+                }
+                val moved = withContext(Dispatchers.IO) {
+                    ProjectWorkspace.renameOrMove(context, fromPath, toPath)
+                }
+                McpState.notifyWorkspaceChanged()
+                val normTo = ProjectWorkspace.normalizeRelativePath(toPath)
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("to_path", "res://$normTo")
+                    .put("absolutePath", moved.absolutePath)
+                    .toString()
+            }
+
+            "search_project_files" -> {
+                val query = args.optString("query", "")
+                val dir = args.optString("dir", "")
+                val matches = withContext(Dispatchers.IO) {
+                    ProjectWorkspace.searchFiles(context, query, dir)
+                }
+                textOutput = JSONObject()
+                    .put("query", query)
+                    .put("count", matches.length())
+                    .put("matches", matches)
                     .toString()
             }
 
@@ -216,6 +255,7 @@ class McpHttpServer(
                 val (file, size) = withContext(Dispatchers.IO) {
                     ProjectWorkspace.writeBinaryBase64(context, path, base64)
                 }
+                McpState.notifyWorkspaceChanged()
                 val normalized = ProjectWorkspace.normalizeRelativePath(path)
                 TerminalLogBuffer.append("[MCP] Uploaded asset res://$normalized ($size bytes)")
                 textOutput = JSONObject()
@@ -223,6 +263,154 @@ class McpHttpServer(
                     .put("path", "res://$normalized")
                     .put("absolutePath", file.absolutePath)
                     .put("bytes", size)
+                    .toString()
+            }
+
+            "list_project_files" -> {
+                val dir = args.optString("dir", "")
+                val files = withContext(Dispatchers.IO) {
+                    ProjectWorkspace.listFiles(context, dir)
+                }
+                textOutput = JSONObject()
+                    .put("dir", dir.ifBlank { "res://" })
+                    .put("files", files)
+                    .toString()
+            }
+
+            "get_project_info" -> {
+                val ui = McpState.state.value
+                val info = withContext(Dispatchers.IO) {
+                    val scenes = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("tscn"))
+                    val scripts = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("gd"))
+                    val models = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("glb", "gltf", "obj"))
+                    val dataFiles = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("json", "tres"))
+                    JSONObject()
+                        .put("ok", true)
+                        .put("version", "0.2.0")
+                        .put("workspacePath", ProjectWorkspace.projectDir(context).absolutePath)
+                        .put("activeScene", ui.activeScene)
+                        .put("isGodotRunning", ui.isGodotRunning)
+                        .put("requestCount", ui.requestCount)
+                        .put("scenes", JSONArray(scenes.map { "res://$it" }))
+                        .put("scripts", JSONArray(scripts.map { "res://$it" }))
+                        .put("models", JSONArray(models.map { "res://$it" }))
+                        .put("dataFiles", JSONArray(dataFiles.map { "res://$it" }))
+                }
+                textOutput = info.toString()
+            }
+
+            "inspect_model" -> {
+                val path = args.optString("path", "")
+                if (path.isBlank()) throw IllegalArgumentException("Missing required argument: path")
+                val metaJson = withContext(Dispatchers.IO) {
+                    val file = ProjectWorkspace.resolveSafePath(context, path)
+                    val mesh = GlbParser.parseFile(file)
+                    val normalized = ProjectWorkspace.normalizeRelativePath(path)
+                    mesh.metadata.toJson(mesh.vertexCount, mesh.triangleCount)
+                        .put("ok", true)
+                        .put("path", "res://$normalized")
+                }
+                textOutput = metaJson.toString()
+            }
+
+            "preview_model" -> {
+                val path = args.optString("path", "")
+                if (path.isBlank()) throw IllegalArgumentException("Missing required argument: path")
+                val normalized = ProjectWorkspace.normalizeRelativePath(path)
+                val file = withContext(Dispatchers.IO) {
+                    ProjectWorkspace.resolveSafePath(context, normalized)
+                }
+                if (!file.exists() || !file.isFile) {
+                    throw IllegalArgumentException("Model not found: res://$normalized")
+                }
+                McpState.requestModelPreview(normalized)
+                TerminalLogBuffer.append("[MCP] Opening Viewer tab for res://$normalized")
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("path", "res://$normalized")
+                    .put("tab", "viewer")
+                    .toString()
+            }
+
+            "create_scene" -> {
+                val scenePath = args.optString("scene_path", "res://new_scene.tscn")
+                val rootName = args.optString("root_name", "SceneRoot").ifBlank { "SceneRoot" }
+                val rootType = args.optString("root_type", "Node3D").ifBlank { "Node3D" }
+                val scriptPath = args.optString("script_path", "")
+                val normScene = ProjectWorkspace.normalizeRelativePath(scenePath)
+                val sb = StringBuilder()
+                val loadSteps = if (scriptPath.isNotBlank()) 2 else 1
+                sb.append("[gd_scene load_steps=$loadSteps format=3]\n\n")
+                if (scriptPath.isNotBlank()) {
+                    val normScript = ProjectWorkspace.normalizeRelativePath(scriptPath)
+                    sb.append("[ext_resource type=\"Script\" path=\"res://$normScript\" id=\"1_script\"]\n\n")
+                }
+                sb.append("[node name=\"$rootName\" type=\"$rootType\"]\n")
+                if (scriptPath.isNotBlank()) {
+                    sb.append("script = ExtResource(\"1_script\")\n")
+                }
+                val file = withContext(Dispatchers.IO) {
+                    ProjectWorkspace.writeTextFile(context, normScene, sb.toString())
+                }
+                McpState.notifyWorkspaceChanged()
+                TerminalLogBuffer.append("[MCP] Created scene res://$normScene")
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("scene_path", "res://$normScene")
+                    .put("absolutePath", file.absolutePath)
+                    .toString()
+            }
+
+            "update_level_json" -> {
+                val normalized = ProjectWorkspace.normalizeRelativePath(args.optString("path", "res://level.json"))
+                val updatedJson = withContext(Dispatchers.IO) {
+                    val fullReplace = args.optJSONObject("level_data")
+                    val level = fullReplace ?: runCatching {
+                        JSONObject(ProjectWorkspace.readTextFile(context, normalized))
+                    }.getOrElse { JSONObject() }
+
+                    args.optJSONObject("camera")?.let { level.put("camera", it) }
+                    args.optJSONObject("fog")?.let { level.put("fog", it) }
+                    if (args.has("sun_energy") && !args.isNull("sun_energy")) {
+                        level.put("sun_energy", args.getDouble("sun_energy"))
+                    }
+
+                    val removeName = args.optString("remove_name", "")
+                    if (removeName.isNotBlank()) {
+                        for (key in listOf("models", "props")) {
+                            val arr = level.optJSONArray(key) ?: continue
+                            val kept = JSONArray()
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i)
+                                if (obj != null && obj.optString("name", "") != removeName) {
+                                    kept.put(obj)
+                                }
+                            }
+                            level.put(key, kept)
+                        }
+                    }
+
+                    args.optJSONObject("spawn_model")?.let { model ->
+                        val arr = level.optJSONArray("models") ?: JSONArray()
+                        arr.put(model)
+                        level.put("models", arr)
+                    }
+
+                    args.optJSONObject("spawn_prop")?.let { prop ->
+                        val arr = level.optJSONArray("props") ?: JSONArray()
+                        arr.put(prop)
+                        level.put("props", arr)
+                    }
+
+                    ProjectWorkspace.writeTextFile(context, normalized, level.toString(2) + "\n")
+                    level
+                }
+                McpState.notifyWorkspaceChanged()
+                TerminalLogBuffer.append("[MCP] Updated res://$normalized")
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("path", "res://$normalized")
+                    .put("level", updatedJson)
                     .toString()
             }
 
@@ -238,6 +426,23 @@ class McpHttpServer(
                     .toString()
             }
 
+            "stop_scene" -> {
+                onStopScene()
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("stopped", true)
+                    .toString()
+            }
+
+            "reset_starter_project" -> {
+                withContext(Dispatchers.IO) {
+                    ProjectWorkspace.ensureSeeded(context, forceReset = true)
+                }
+                McpState.notifyWorkspaceChanged()
+                TerminalLogBuffer.append("[MCP] Starter project reset")
+                textOutput = JSONObject().put("ok", true).put("reset", true).toString()
+            }
+
             "get_terminal_logs" -> {
                 val lines = args.optInt("lines", 80)
                 val tail = TerminalLogBuffer.getTail(lines)
@@ -249,15 +454,9 @@ class McpHttpServer(
                     .toString()
             }
 
-            "list_project_files" -> {
-                val dir = args.optString("dir", "")
-                val files = withContext(Dispatchers.IO) {
-                    ProjectWorkspace.listFiles(context, dir)
-                }
-                textOutput = JSONObject()
-                    .put("dir", dir.ifBlank { "res://" })
-                    .put("files", files)
-                    .toString()
+            "clear_terminal_logs" -> {
+                TerminalLogBuffer.clear()
+                textOutput = JSONObject().put("ok", true).put("cleared", true).toString()
             }
 
             "capture_viewport" -> {
@@ -320,89 +519,54 @@ class McpHttpServer(
 
     private fun buildToolDefinitions(): JSONArray {
         return JSONArray()
-            .put(
-                toolDef(
-                    name = "write_file",
-                    description = "Write a text file into the VibeGodot project workspace.",
-                    props = JSONObject()
-                        .put("path", prop("string", "Relative path or res:// path inside project."))
-                        .put("content", prop("string", "UTF-8 file content.")),
-                    required = listOf("path", "content")
-                )
-            )
-            .put(
-                toolDef(
-                    name = "write_gdscript",
-                    description = "Write a GDScript (.gd) file into the VibeGodot project workspace.",
-                    props = JSONObject()
-                        .put("path", prop("string", "GDScript path, e.g. res://MapLoader.gd"))
-                        .put("content", prop("string", "GDScript source code.")),
-                    required = listOf("path", "content")
-                )
-            )
-            .put(
-                toolDef(
-                    name = "read_file",
-                    description = "Read a UTF-8 text file from the VibeGodot project workspace.",
-                    props = JSONObject()
-                        .put("path", prop("string", "Relative path or res:// path inside project.")),
-                    required = listOf("path")
-                )
-            )
-            .put(
-                toolDef(
-                    name = "delete_file",
-                    description = "Delete a file or directory inside the VibeGodot project workspace.",
-                    props = JSONObject()
-                        .put("path", prop("string", "Relative path or res:// path to delete.")),
-                    required = listOf("path")
-                )
-            )
-            .put(
-                toolDef(
-                    name = "upload_asset",
-                    description = "Upload a binary asset (GLB, PNG, etc.) encoded in Base64 into the project workspace.",
-                    props = JSONObject()
-                        .put("path", prop("string", "Target path inside project, e.g. res://assets/level.glb"))
-                        .put("base64", prop("string", "Base64-encoded binary content.")),
-                    required = listOf("path", "base64")
-                )
-            )
-            .put(
-                toolDef(
-                    name = "run_scene",
-                    description = "Launch the isolated :godot_runner process for the given scene path.",
-                    props = JSONObject()
-                        .put("scene_path", prop("string", "Scene path, e.g. res://main.tscn")),
-                    required = listOf("scene_path")
-                )
-            )
-            .put(
-                toolDef(
-                    name = "get_terminal_logs",
-                    description = "Retrieve recent Godot runtime logcat output lines.",
-                    props = JSONObject()
-                        .put("lines", prop("integer", "Number of trailing lines to return (default 80).")),
-                    required = emptyList()
-                )
-            )
-            .put(
-                toolDef(
-                    name = "capture_viewport",
-                    description = "Capture a PNG screenshot from the active Godot SurfaceView for visual inspection.",
-                    props = JSONObject(),
-                    required = emptyList()
-                )
-            )
-            .put(
-                toolDef(
-                    name = "list_project_files",
-                    description = "List files and directories inside the VibeGodot project workspace.",
-                    props = JSONObject()
-                        .put("dir", prop("string", "Optional relative directory or res:// path.")),
-                    required = emptyList()
-                )
-            )
+            .put(toolDef("write_file", "Write a UTF-8 text file into the VibeGodot workspace.", JSONObject()
+                .put("path", prop("string", "Relative or res:// path inside project."))
+                .put("content", prop("string", "UTF-8 file content.")), listOf("path", "content")))
+            .put(toolDef("write_gdscript", "Write a GDScript (.gd) file into the workspace.", JSONObject()
+                .put("path", prop("string", "GDScript path, e.g. res://MapLoader.gd"))
+                .put("content", prop("string", "GDScript source code.")), listOf("path", "content")))
+            .put(toolDef("read_file", "Read a UTF-8 text file from the workspace.", JSONObject()
+                .put("path", prop("string", "Relative or res:// path.")), listOf("path")))
+            .put(toolDef("delete_file", "Delete a file or directory inside the workspace.", JSONObject()
+                .put("path", prop("string", "Relative or res:// path to delete.")), listOf("path")))
+            .put(toolDef("rename_or_move_file", "Rename or move a file inside the workspace.", JSONObject()
+                .put("from_path", prop("string", "Source path."))
+                .put("to_path", prop("string", "Destination path.")), listOf("from_path", "to_path")))
+            .put(toolDef("search_project_files", "Case-insensitive text search across project scripts, scenes, and data.", JSONObject()
+                .put("query", prop("string", "Search query."))
+                .put("dir", prop("string", "Optional subdirectory.")), listOf("query")))
+            .put(toolDef("upload_asset", "Upload a Base64-encoded binary asset (GLB, OBJ, PNG, etc.).", JSONObject()
+                .put("path", prop("string", "Target path, e.g. res://assets/model.glb"))
+                .put("base64", prop("string", "Base64 binary content.")), listOf("path", "base64")))
+            .put(toolDef("list_project_files", "List files and directories inside the workspace.", JSONObject()
+                .put("dir", prop("string", "Optional relative directory or res:// path.")), emptyList()))
+            .put(toolDef("get_project_info", "Return project summary: scenes, scripts, models, active scene, and runner status.", JSONObject(), emptyList()))
+            .put(toolDef("inspect_model", "Parse a GLB v2 or OBJ model and return vertex/triangle counts, mesh/material names, and bounds.", JSONObject()
+                .put("path", prop("string", "Model path, e.g. res://assets/sculpt.glb")), listOf("path")))
+            .put(toolDef("preview_model", "Switch the VibeGodot Viewer tab (Tab 3) to preview a workspace GLB/OBJ model.", JSONObject()
+                .put("path", prop("string", "Model path, e.g. res://assets/sculpt.glb")), listOf("path")))
+            .put(toolDef("create_scene", "Create a valid Godot 4.3 .tscn scene file with optional attached script.", JSONObject()
+                .put("scene_path", prop("string", "Scene path, e.g. res://level2.tscn"))
+                .put("root_name", prop("string", "Root node name."))
+                .put("root_type", prop("string", "Godot node type, e.g. Node3D, Control, CharacterBody3D."))
+                .put("script_path", prop("string", "Optional script path to attach.")), listOf("scene_path")))
+            .put(toolDef("update_level_json", "Atomically patch res://level.json (spawn/remove models or props, tune camera, fog, sun).", JSONObject()
+                .put("path", prop("string", "Optional JSON path (defaults to res://level.json)."))
+                .put("level_data", prop("object", "Optional full replacement level object."))
+                .put("spawn_model", prop("object", "Model entry to append: {name, path, position, rotation_deg, scale, auto_ground}."))
+                .put("spawn_prop", prop("object", "Primitive prop entry to append: {name, type, position, size, color}."))
+                .put("remove_name", prop("string", "Remove any model or prop matching this name."))
+                .put("camera", prop("object", "Camera config: {position, look_at or yaw_deg/pitch_deg}."))
+                .put("fog", prop("object", "Fog config: {enabled, density, color}."))
+                .put("sun_energy", prop("number", "DirectionalLight3D energy.")), emptyList()))
+            .put(toolDef("run_scene", "Launch the isolated :godot_runner process for the given scene.", JSONObject()
+                .put("scene_path", prop("string", "Scene path, e.g. res://main.tscn")), listOf("scene_path")))
+            .put(toolDef("stop_scene", "Force-stop the running :godot_runner process.", JSONObject(), emptyList()))
+            .put(toolDef("reset_starter_project", "Reset the workspace back to the starter Godot project.", JSONObject(), emptyList()))
+            .put(toolDef("get_terminal_logs", "Retrieve recent Godot runtime logcat output lines.", JSONObject()
+                .put("lines", prop("integer", "Number of trailing lines (default 80).")), emptyList()))
+            .put(toolDef("clear_terminal_logs", "Clear the in-app terminal log buffer before a fresh test run.", JSONObject(), emptyList()))
+            .put(toolDef("capture_viewport", "Capture a PNG screenshot from the active Godot SurfaceView.", JSONObject(), emptyList()))
     }
 
     private fun prop(type: String, description: String): JSONObject =

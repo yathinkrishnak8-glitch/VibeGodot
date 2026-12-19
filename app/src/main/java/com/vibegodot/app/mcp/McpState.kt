@@ -14,7 +14,10 @@ data class McpUiState(
     val lastRequestSummary: String = "No MCP calls yet",
     val activeScene: String = "res://main.tscn",
     val isGodotRunning: Boolean = false,
-    val requestCount: Int = 0
+    val requestCount: Int = 0,
+    val workspaceVersion: Int = 0,
+    val requestedPreviewModel: String? = null,
+    val requestedTab: Int? = null
 )
 
 object McpState {
@@ -35,5 +38,23 @@ object McpState {
                 requestCount = it.requestCount + 1
             )
         }
+    }
+
+    fun notifyWorkspaceChanged() {
+        _state.update { it.copy(workspaceVersion = it.workspaceVersion + 1) }
+    }
+
+    fun requestModelPreview(resPath: String) {
+        _state.update {
+            it.copy(
+                requestedPreviewModel = resPath,
+                requestedTab = 2, // MainActivity.TAB_VIEWER
+                workspaceVersion = it.workspaceVersion + 1
+            )
+        }
+    }
+
+    fun clearTabRequest() {
+        _state.update { it.copy(requestedTab = null) }
     }
 }

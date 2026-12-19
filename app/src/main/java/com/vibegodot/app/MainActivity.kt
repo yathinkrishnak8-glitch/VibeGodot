@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -20,6 +21,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -135,10 +138,18 @@ class MainActivity : ComponentActivity() {
         setContent {
             VibeGodotTheme {
                 var selectedTab by rememberSaveable { mutableIntStateOf(TAB_MCP) }
+                val mcpUi by McpState.state.collectAsStateWithLifecycle()
                 LaunchedEffect(deepLinkTab) {
                     if (deepLinkTab in TAB_MCP..TAB_TERMINAL) {
                         selectedTab = deepLinkTab
                         deepLinkTab = -1
+                    }
+                }
+                LaunchedEffect(mcpUi.requestedTab) {
+                    val req = mcpUi.requestedTab
+                    if (req != null && req in TAB_MCP..TAB_TERMINAL) {
+                        selectedTab = req
+                        McpState.clearTabRequest()
                     }
                 }
                 VibeGodotShell(
@@ -297,7 +308,7 @@ private fun VibeGodotShell(
                     onRunScene = onRunScene,
                     onShowMessage = showToast
                 )
-                MainActivity.TAB_VIEWER -> ModelViewerTab()
+                MainActivity.TAB_VIEWER -> ModelViewerTab(onShowMessage = showToast)
                 MainActivity.TAB_TERMINAL -> LiveTerminalTab(
                     onRunScene = onRunScene,
                     onShowMessage = showToast
@@ -424,17 +435,16 @@ private fun McpControlTab(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Exposed JSON-RPC 2.0 Tools", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("Exposed JSON-RPC 2.0 Tools (19)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 listOf(
-                    "write_file(path, content)",
-                    "write_gdscript(path, content)",
-                    "read_file(path)",
-                    "delete_file(path)",
-                    "upload_asset(path, base64)",
-                    "run_scene(scene_path)",
-                    "get_terminal_logs(lines)",
-                    "capture_viewport()",
-                    "list_project_files(dir)"
+                    "write_file / write_gdscript / read_file / delete_file",
+                    "rename_or_move_file / search_project_files / list_project_files",
+                    "upload_asset(path, base64) / get_project_info()",
+                    "inspect_model(path) / preview_model(path)",
+                    "create_scene(...) / update_level_json(...)",
+                    "run_scene(scene_path) / stop_scene() / reset_starter_project()",
+                    "get_terminal_logs(lines) / clear_terminal_logs()",
+                    "capture_viewport()"
                 ).forEach { tool ->
                     Text(
                         text = "• $tool",
@@ -454,6 +464,7 @@ private fun ScriptEditorTab(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val mcpState by McpState.state.collectAsStateWithLifecycle()
     val editableExtensions = remember { setOf("gd", "tscn", "tres", "json", "godot", "cfg", "txt", "md") }
     var fileList by remember { mutableStateOf(listOf("MapLoader.gd", "main.tscn", "level.json", "project.godot")) }
     var selectedFile by rememberSaveable { mutableStateOf("MapLoader.gd") }
@@ -473,7 +484,7 @@ private fun ScriptEditorTab(
             .getOrElse { "# New file: res://$path\n" }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(mcpState.workspaceVersion) {
         refreshFiles()
     }
 
@@ -588,15 +599,30 @@ private fun ScriptEditorTab(
     }
 }
 
+private fun queryDisplayName(context: android.content.Context, uri: Uri): String {
+    var name: String? = null
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) name = cursor.getString(idx)
+            }
+        }
+    }
+    return name ?: uri.lastPathSegment?.substringAfterLast('/') ?: "imported_model.glb"
+}
+
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
-private fun ModelViewerTab() {
+private fun ModelViewerTab(onShowMessage: (String) -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val mcpState by McpState.state.collectAsStateWithLifecycle()
     val sculptGlUrl = "https://stephaneginier.com/sculptgl/"
 
     var mode by rememberSaveable { mutableStateOf("local") }
-    var glbFiles by remember { mutableStateOf<List<String>>(emptyList()) }
-    var selectedGlb by remember { mutableStateOf<String?>(null) }
+    var modelFiles by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedModel by remember { mutableStateOf<String?>(null) }
     var currentMesh by remember { mutableStateOf<GlbMeshData>(GlbParser.defaultCube()) }
     var meshError by remember { mutableStateOf<String?>(null) }
 
@@ -606,19 +632,59 @@ private fun ModelViewerTab() {
     var webViewKey by remember { mutableIntStateOf(0) }
     var rendererCrashed by remember { mutableStateOf(false) }
 
-    fun refreshGlbList() {
-        glbFiles = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("glb"))
-        if (selectedGlb != null && selectedGlb !in glbFiles) {
-            selectedGlb = null
+    fun refreshModelList() {
+        modelFiles = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("glb", "obj"))
+        if (selectedModel != null && selectedModel !in modelFiles) {
+            selectedModel = null
         }
     }
 
-    LaunchedEffect(Unit) {
-        refreshGlbList()
+    val openDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val rawName = queryDisplayName(context, uri)
+                    val ext = rawName.substringAfterLast('.', "").lowercase()
+                    val safeName = if (ext in setOf("glb", "obj")) rawName else "$rawName.glb"
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Unable to read selected file")
+                    val imported = ProjectWorkspace.importFromBytes(context, safeName, bytes)
+                    // Verify it parses cleanly
+                    GlbParser.parseFile(imported)
+                    imported.relativeTo(ProjectWorkspace.projectDir(context)).path.replace('\\', '/')
+                }
+            }
+            result.onSuccess { rel ->
+                McpState.notifyWorkspaceChanged()
+                refreshModelList()
+                mode = "local"
+                selectedModel = rel
+                TerminalLogBuffer.append("[Viewer] Imported phone model res://$rel")
+                onShowMessage("Imported res://$rel")
+            }.onFailure { err ->
+                meshError = "Import failed: ${err.message}"
+                onShowMessage("Import failed: ${err.message}")
+            }
+        }
     }
 
-    LaunchedEffect(selectedGlb) {
-        val rel = selectedGlb
+    LaunchedEffect(mcpState.workspaceVersion) {
+        refreshModelList()
+    }
+
+    LaunchedEffect(mcpState.requestedPreviewModel) {
+        val req = mcpState.requestedPreviewModel ?: return@LaunchedEffect
+        refreshModelList()
+        mode = "local"
+        selectedModel = ProjectWorkspace.normalizeRelativePath(req)
+        McpState.update { it.copy(requestedPreviewModel = null) }
+    }
+
+    LaunchedEffect(selectedModel, mcpState.workspaceVersion) {
+        val rel = selectedModel
         if (rel == null) {
             meshError = null
             currentMesh = GlbParser.defaultCube()
@@ -635,7 +701,7 @@ private fun ModelViewerTab() {
             currentMesh = it
         }.onFailure {
             meshError = "Failed to parse $rel: ${it.message}"
-            TerminalLogBuffer.append("[Viewer] GLB parse failed for $rel: ${it.message}")
+            TerminalLogBuffer.append("[Viewer] Model parse failed for $rel: ${it.message}")
             currentMesh = GlbParser.defaultCube()
         }
     }
@@ -656,14 +722,14 @@ private fun ModelViewerTab() {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             FilterChip(
                 selected = mode == "local",
                 onClick = { mode = "local" },
-                label = { Text("GLB Preview") }
+                label = { Text("Local 3D") }
             )
             FilterChip(
                 selected = mode == "sculptgl",
@@ -671,11 +737,31 @@ private fun ModelViewerTab() {
                     errorMessage = null
                     mode = "sculptgl"
                 },
-                label = { Text("SculptGL (Web)") }
+                label = { Text("SculptGL") }
             )
             Spacer(modifier = Modifier.weight(1f))
             IconButton(onClick = {
-                refreshGlbList()
+                openDocumentLauncher.launch(arrayOf("*/*"))
+            }) {
+                Icon(Icons.Default.FolderOpen, contentDescription = "Open GLB/OBJ from phone")
+            }
+            if (mode == "local" && selectedModel != null) {
+                IconButton(onClick = {
+                    val toDelete = selectedModel ?: return@IconButton
+                    runCatching {
+                        ProjectWorkspace.deleteFile(context, toDelete)
+                    }.onSuccess {
+                        selectedModel = null
+                        McpState.notifyWorkspaceChanged()
+                        refreshModelList()
+                        onShowMessage("Deleted res://$toDelete")
+                    }
+                }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete model")
+                }
+            }
+            IconButton(onClick = {
+                refreshModelList()
                 if (mode == "sculptgl") {
                     errorMessage = null
                     loadProgress = 10
@@ -685,9 +771,9 @@ private fun ModelViewerTab() {
                         webViewRef?.loadUrl(sculptGlUrl)
                     }
                 } else {
-                    val cur = selectedGlb
-                    selectedGlb = null
-                    selectedGlb = cur
+                    val cur = selectedModel
+                    selectedModel = null
+                    selectedModel = cur
                 }
             }) {
                 Icon(Icons.Default.Refresh, contentDescription = "Reload viewer")
@@ -699,19 +785,19 @@ private fun ModelViewerTab() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilterChip(
-                    selected = selectedGlb == null,
-                    onClick = { selectedGlb = null },
+                    selected = selectedModel == null,
+                    onClick = { selectedModel = null },
                     label = { Text("Starter Cube") }
                 )
-                glbFiles.forEach { glb ->
+                modelFiles.forEach { mdl ->
                     FilterChip(
-                        selected = selectedGlb == glb,
-                        onClick = { selectedGlb = glb },
-                        label = { Text(glb.substringAfterLast('/')) }
+                        selected = selectedModel == mdl,
+                        onClick = { selectedModel = mdl },
+                        label = { Text(mdl.substringAfterLast('/')) }
                     )
                 }
             }

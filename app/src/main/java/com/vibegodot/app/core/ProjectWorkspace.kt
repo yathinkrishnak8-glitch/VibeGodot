@@ -128,6 +128,63 @@ object ProjectWorkspace {
         return if (target.isDirectory) target.deleteRecursively() else target.delete()
     }
 
+    fun renameOrMove(context: Context, fromPath: String, toPath: String): File {
+        val root = ensureSeeded(context).canonicalFile
+        val src = resolveSafePath(context, fromPath)
+        val dst = resolveSafePath(context, toPath)
+        if (src == root || dst == root) {
+            throw IllegalArgumentException("Refusing to move project root")
+        }
+        if (!src.exists()) {
+            throw IOException("Source does not exist: $fromPath")
+        }
+        dst.parentFile?.mkdirs()
+        if (dst.exists()) {
+            dst.deleteRecursively()
+        }
+        if (!src.renameTo(dst)) {
+            src.copyRecursively(dst, overwrite = true)
+            src.deleteRecursively()
+        }
+        return dst
+    }
+
+    fun searchFiles(context: Context, query: String, dir: String = ""): JSONArray {
+        val root = ensureSeeded(context).canonicalFile
+        val start = resolveSafePath(context, dir)
+        val results = JSONArray()
+        if (query.isBlank() || !start.exists()) return results
+
+        val textExts = setOf("gd", "tscn", "tres", "json", "godot", "cfg", "txt", "md", "obj")
+        val needle = query.lowercase()
+        start.walkTopDown()
+            .filter { it.isFile && it.extension.lowercase() in textExts && it.length() < 2_000_000L }
+            .forEach { file ->
+                val rel = file.relativeTo(root).path.replace(File.separatorChar, '/')
+                file.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    lines.forEachIndexed { idx, line ->
+                        if (line.lowercase().contains(needle) && results.length() < 100) {
+                            results.put(
+                                JSONObject()
+                                    .put("path", "res://$rel")
+                                    .put("line", idx + 1)
+                                    .put("text", line.trim().take(180))
+                            )
+                        }
+                    }
+                }
+            }
+        return results
+    }
+
+    fun importFromBytes(context: Context, fileName: String, bytes: ByteArray): File {
+        val cleanName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "model.glb" }
+        val target = resolveSafePath(context, "assets/$cleanName")
+        target.parentFile?.mkdirs()
+        target.writeBytes(bytes)
+        return target
+    }
+
     fun listRelativeFilesByExtension(context: Context, extensions: Set<String>): List<String> {
         val root = ensureSeeded(context).canonicalFile
         val normalized = extensions.map { it.lowercase() }.toSet()

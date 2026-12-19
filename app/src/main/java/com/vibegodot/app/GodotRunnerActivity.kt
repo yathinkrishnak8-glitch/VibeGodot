@@ -180,5 +180,12 @@ class GodotRunnerActivity : GodotActivity() {
                 putExtra(EXTRA_NEW_LAUNCH, true)
             }
         }
+
+        fun createForceQuitIntent(context: Context): Intent {
+            return Intent(context, GodotRunnerActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_FORCE_QUIT, true)
+            }
+        }
     }
 }

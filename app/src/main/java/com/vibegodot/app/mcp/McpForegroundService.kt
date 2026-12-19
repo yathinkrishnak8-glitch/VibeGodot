@@ -122,6 +122,7 @@ class McpForegroundService : Service() {
                     host = McpState.DEFAULT_HOST,
                     port = McpState.DEFAULT_PORT,
                     onRunScene = { scene -> launchGodotRunner(scene) },
+                    onStopScene = { stopGodotRunner() },
                     onRequestViewportCapture = { requestViewportCapture() }
                 )
                 server.start()
@@ -164,6 +165,14 @@ class McpForegroundService : Service() {
         val intent = GodotRunnerActivity.createLaunchIntent(this, scenePath)
         startActivity(intent)
         postCompletionNotification("Launching Godot", "Starting $scenePath in :godot_runner")
+    }
+
+    private fun stopGodotRunner() {
+        runCatching {
+            startActivity(GodotRunnerActivity.createForceQuitIntent(this))
+        }
+        McpState.update { it.copy(isGodotRunning = false) }
+        TerminalLogBuffer.append("[MCP] Requested :godot_runner stop")
     }
 
     private fun requestViewportCapture() {
