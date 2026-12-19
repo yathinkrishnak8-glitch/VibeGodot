@@ -1,0 +1,149 @@
+package com.vibegodot.app.core
+
+import android.content.Context
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+
+object ProjectWorkspace {
+    private const val STARTER_ASSET_ROOT = "starter_project"
+    private const val PROJECT_DIR_NAME = "project"
+    private const val VIEWPORT_FILE_NAME = "mcp_viewport.png"
+    private const val CAPTURE_REQUEST_FLAG = "mcp_capture.req"
+
+    fun projectDir(context: Context): File = File(context.filesDir, PROJECT_DIR_NAME)
+
+    fun viewportFile(context: Context): File = File(context.filesDir, VIEWPORT_FILE_NAME)
+
+    fun captureRequestFile(context: Context): File = File(context.filesDir, CAPTURE_REQUEST_FLAG)
+
+    @Synchronized
+    fun ensureSeeded(context: Context, forceReset: Boolean = false): File {
+        val root = projectDir(context)
+        val marker = File(root, "project.godot")
+        if (forceReset && root.exists()) {
+            root.deleteRecursively()
+        }
+        if (!marker.exists()) {
+            root.mkdirs()
+            copyAssetDir(context, STARTER_ASSET_ROOT, root)
+        }
+        return root
+    }
+
+    private fun copyAssetDir(context: Context, assetPath: String, targetDir: File) {
+        val entries = context.assets.list(assetPath) ?: return
+        if (entries.isEmpty()) {
+            // Single asset file
+            targetDir.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                targetDir.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            return
+        }
+        targetDir.mkdirs()
+        for (entry in entries) {
+            val childAsset = "$assetPath/$entry"
+            val childTarget = File(targetDir, entry)
+            val subEntries = context.assets.list(childAsset)
+            if (subEntries != null && subEntries.isNotEmpty()) {
+                copyAssetDir(context, childAsset, childTarget)
+            } else {
+                context.assets.open(childAsset).use { input ->
+                    childTarget.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+            }
+        }
+    }
+
+    fun normalizeRelativePath(rawPath: String): String {
+        return rawPath
+            .trim()
+            .removePrefix("res://")
+            .trimStart('/', '\\')
+            .replace('\\', '/')
+    }
+
+    fun resolveSafePath(context: Context, rawPath: String): File {
+        val root = ensureSeeded(context).canonicalFile
+        val normalized = normalizeRelativePath(rawPath)
+        if (normalized.isEmpty()) {
+            return root
+        }
+        val candidate = File(root, normalized).canonicalFile
+        val rootPrefix = if (root.path.endsWith(File.separator)) root.path else root.path + File.separator
+        if (candidate.path != root.path && !candidate.path.startsWith(rootPrefix)) {
+            throw SecurityException("Path escapes project workspace: $rawPath")
+        }
+        return candidate
+    }
+
+    fun writeTextFile(context: Context, path: String, content: String): File {
+        val target = resolveSafePath(context, path)
+        if (target == ensureSeeded(context).canonicalFile) {
+            throw IllegalArgumentException("Invalid file path: $path")
+        }
+        target.parentFile?.mkdirs()
+        target.writeText(content, Charsets.UTF_8)
+        return target
+    }
+
+    fun readTextFile(context: Context, path: String): String {
+        val target = resolveSafePath(context, path)
+        if (!target.exists() || !target.isFile) {
+            throw IOException("File not found: $path")
+        }
+        return target.readText(Charsets.UTF_8)
+    }
+
+    fun writeBinaryBase64(context: Context, path: String, base64Data: String): Pair<File, Int> {
+        val target = resolveSafePath(context, path)
+        if (target == ensureSeeded(context).canonicalFile) {
+            throw IllegalArgumentException("Invalid asset path: $path")
+        }
+        val sanitized = if (base64Data.contains(",")) {
+            base64Data.substringAfter(",")
+        } else {
+            base64Data
+        }.trim()
+        val bytes = Base64.decode(sanitized, Base64.DEFAULT)
+        target.parentFile?.mkdirs()
+        target.writeBytes(bytes)
+        return target to bytes.size
+    }
+
+    fun listFiles(context: Context, dir: String = ""): JSONArray {
+        val root = ensureSeeded(context).canonicalFile
+        val start = resolveSafePath(context, dir)
+        val result = JSONArray()
+        if (!start.exists()) {
+            return result
+        }
+        if (start.isFile) {
+            result.put(fileToJson(root, start))
+            return result
+        }
+        start.walkTopDown()
+            .filter { it != root }
+            .sortedBy { it.relativeTo(root).path }
+            .forEach { entry ->
+                result.put(fileToJson(root, entry))
+            }
+        return result
+    }
+
+    private fun fileToJson(root: File, entry: File): JSONObject {
+        val rel = entry.relativeTo(root).path.replace(File.separatorChar, '/')
+        return JSONObject()
+            .put("path", "res://$rel")
+            .put("relativePath", rel)
+            .put("type", if (entry.isDirectory) "directory" else "file")
+            .put("sizeBytes", if (entry.isFile) entry.length() else 0L)
+    }
+}

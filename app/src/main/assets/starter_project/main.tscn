@@ -1,0 +1,64 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://MapLoader.gd" id="1_loader"]
+
+[sub_resource type="ProceduralSkyMaterial" id="SkyMat_1"]
+sky_top_color = Color(0.11, 0.19, 0.34, 1)
+sky_horizon_color = Color(0.32, 0.45, 0.62, 1)
+ground_bottom_color = Color(0.06, 0.08, 0.11, 1)
+ground_horizon_color = Color(0.22, 0.29, 0.38, 1)
+
+[sub_resource type="Sky" id="Sky_1"]
+sky_material = SubResource("SkyMat_1")
+
+[sub_resource type="Environment" id="Env_1"]
+background_mode = 2
+sky = SubResource("Sky_1")
+ambient_light_source = 3
+ambient_light_color = Color(0.68, 0.78, 0.92, 1)
+ambient_light_energy = 0.7
+fog_enabled = true
+fog_mode = 0
+fog_light_color = Color(0.24, 0.33, 0.46, 1)
+fog_density = 0.018
+fog_sky_affect = 0.35
+
+[sub_resource type="StandardMaterial3D" id="FloorMat_1"]
+albedo_color = Color(0.15, 0.19, 0.26, 1)
+roughness = 0.88
+
+[sub_resource type="PlaneMesh" id="FloorMesh_1"]
+material = SubResource("FloorMat_1")
+size = Vector2(80, 80)
+
+[sub_resource type="WorldBoundaryShape3D" id="FloorShape_1"]
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_loader")
+level_json_path = "res://level.json"
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Env_1")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, -0.353553, 0.353553, 0, 0.707107, 0.707107, -0.5, -0.612372, 0.612372, 0, 12, 0)
+light_color = Color(1, 0.96, 0.88, 1)
+light_energy = 1.35
+shadow_enabled = false
+
+[node name="FlyCam" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.939693, 0.34202, 0, -0.34202, 0.939693, 0, 5.5, 13)
+current = true
+fov = 68.0
+near = 0.1
+far = 250.0
+
+[node name="Ground" type="StaticBody3D" parent="."]
+
+[node name="GroundMesh" type="MeshInstance3D" parent="Ground"]
+mesh = SubResource("FloorMesh_1")
+
+[node name="GroundCollision" type="CollisionShape3D" parent="Ground"]
+shape = SubResource("FloorShape_1")
+
+[node name="LevelRoot" type="Node3D" parent="."]

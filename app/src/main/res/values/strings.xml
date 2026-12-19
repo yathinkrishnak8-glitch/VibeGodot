@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VibeGodot</string>
+    <string name="mcp_channel_name">MCP Server</string>
+    <string name="mcp_channel_desc">Persistent status and actions for the local VibeGodot MCP server.</string>
+    <string name="run_channel_name">Godot Runs</string>
+    <string name="run_channel_desc">Completion notifications for isolated Godot scene runs.</string>
+</resources>

@@ -1,0 +1,49 @@
+{
+  "name": "VibeGodot Starter Arena",
+  "sun_energy": 1.35,
+  "fog": {
+    "enabled": true,
+    "density": 0.018,
+    "color": "#3D5475"
+  },
+  "camera": {
+    "position": [0, 5.5, 13.0],
+    "yaw_deg": 0.0,
+    "pitch_deg": -19.0
+  },
+  "models": [],
+  "props": [
+    {
+      "name": "CenterBeacon",
+      "type": "cylinder",
+      "position": [0, 1.5, 0],
+      "size": [1.8, 3.0, 1.8],
+      "color": "#57A5FF",
+      "metallic": 0.35,
+      "roughness": 0.3
+    },
+    {
+      "name": "OrbitOrb",
+      "type": "sphere",
+      "position": [0, 3.9, 0],
+      "size": [1.4, 1.4, 1.4],
+      "color": "#7CE0C3",
+      "metallic": 0.25,
+      "roughness": 0.25
+    },
+    {
+      "name": "WestPillar",
+      "type": "box",
+      "position": [-4.5, 1.25, -2.0],
+      "size": [1.5, 2.5, 1.5],
+      "color": "#FFB74D"
+    },
+    {
+      "name": "EastPillar",
+      "type": "box",
+      "position": [4.5, 1.0, -2.0],
+      "size": [2.0, 2.0, 2.0],
+      "color": "#FF6B6B"
+    }
+  ]
+}

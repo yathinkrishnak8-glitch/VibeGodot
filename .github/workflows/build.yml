@@ -1,0 +1,65 @@
+name: Android CI
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build arm64-v8a Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 15 SDK components
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build arm64-v8a Release APK
+        run: gradle --stacktrace :app:assembleRelease
+
+      - name: Verify APK size (< 100 MB) and ABI
+        run: |
+          APK=$(find app/build/outputs/apk/release -name "*arm64-v8a*.apk" | head -n 1)
+          if [ -z "$APK" ]; then
+            echo "ERROR: Expected arm64-v8a release APK not found!"
+            ls -laR app/build/outputs/apk/
+            exit 1
+          fi
+          SIZE_BYTES=$(stat -c%s "$APK")
+          SIZE_MB=$(awk "BEGIN { printf \"%.2f\", $SIZE_BYTES / (1024 * 1024) }")
+          echo "Built APK: $APK (${SIZE_MB} MB)"
+          MAX_BYTES=$((100 * 1024 * 1024))
+          if [ "$SIZE_BYTES" -ge "$MAX_BYTES" ]; then
+            echo "ERROR: APK exceeds 100 MB limit (${SIZE_MB} MB)"
+            exit 1
+          fi
+          echo "ABIs inside APK:"
+          unzip -l "$APK" | awk '/^.*lib\//{print $4}' | cut -d/ -f2 | sort -u
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vibegodot-arm64-v8a-release
+          path: app/build/outputs/apk/release/*arm64-v8a*.apk
+          retention-days: 14
