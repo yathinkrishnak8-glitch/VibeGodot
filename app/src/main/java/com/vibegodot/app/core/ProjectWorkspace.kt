@@ -39,6 +39,11 @@ object ProjectWorkspace {
             root.mkdirs()
             copyAssetDir(context, STARTER_ASSET_ROOT, root)
         }
+        val scriptCache = File(root, ".godot/global_script_class_cache.cfg")
+        if (!scriptCache.exists()) {
+            scriptCache.parentFile?.mkdirs()
+            scriptCache.writeText("list=[]\n", Charsets.UTF_8)
+        }
         return root
     }
 
@@ -109,6 +114,32 @@ object ProjectWorkspace {
             throw IOException("File not found: $path")
         }
         return target.readText(Charsets.UTF_8)
+    }
+
+    fun deleteFile(context: Context, path: String): Boolean {
+        val root = ensureSeeded(context).canonicalFile
+        val target = resolveSafePath(context, path)
+        if (target == root) {
+            throw IllegalArgumentException("Refusing to delete project root")
+        }
+        if (!target.exists()) {
+            return false
+        }
+        return if (target.isDirectory) target.deleteRecursively() else target.delete()
+    }
+
+    fun listRelativeFilesByExtension(context: Context, extensions: Set<String>): List<String> {
+        val root = ensureSeeded(context).canonicalFile
+        val normalized = extensions.map { it.lowercase() }.toSet()
+        return root.walkTopDown()
+            .filter { it.isFile }
+            .map { it.relativeTo(root).path.replace(File.separatorChar, '/') }
+            .filter { rel ->
+                val dot = rel.lastIndexOf('.')
+                dot >= 0 && rel.substring(dot + 1).lowercase() in normalized
+            }
+            .sorted()
+            .toList()
     }
 
     fun writeBinaryBase64(context: Context, path: String, base64Data: String): Pair<File, Int> {

@@ -100,7 +100,7 @@ func load_glb_with_collision(path: String) -> Node3D:
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
 	var bytes := FileAccess.get_file_as_bytes(path)
-	var err := doc.append_from_buffer(bytes, "", state)
+	var err := doc.append_from_buffer(bytes, path.get_base_dir(), state)
 	if err != OK:
 		push_error("[VibeGodot] GLTFDocument parse failed (" + str(err) + ") for " + path)
 		return null
@@ -187,11 +187,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventScreenDrag:
 		var drag := event as InputEventScreenDrag
 		_touches[drag.index] = drag.position
-		if _touches.size() == 1:
+		if _touches.size() == 1 and _touches.has(drag.index):
 			_yaw -= drag.relative.x * look_sensitivity
 			_pitch = clamp(_pitch - drag.relative.y * look_sensitivity, deg_to_rad(-85.0), deg_to_rad(85.0))
 			_apply_camera_rotation()
-		elif _touches.size() >= 2:
+		elif _touches.size() == 2:
 			var keys := _touches.keys()
 			var p0: Vector2 = _touches[keys[0]]
 			var p1: Vector2 = _touches[keys[1]]

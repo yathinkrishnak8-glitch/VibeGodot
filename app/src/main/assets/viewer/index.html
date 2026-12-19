@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>VibeGodot GLB Preview</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0F1117;
+      color: #E6EAF2;
+      font-family: sans-serif;
+    }
+    .layout {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: #171B24;
+      border-bottom: 1px solid #333C50;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+    .title {
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .controls {
+      display: flex;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    button {
+      background: #212735;
+      color: #E6EAF2;
+      border: 1px solid #333C50;
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button.active {
+      background: #57A5FF;
+      color: #041A33;
+      border-color: #57A5FF;
+      font-weight: 600;
+    }
+    canvas {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      display: block;
+      touch-action: none;
+    }
+    footer {
+      padding: 7px 12px;
+      background: #171B24;
+      border-top: 1px solid #333C50;
+      font-size: 11px;
+      color: #ADB6C8;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <header>
+      <div class="title" id="modelTitle">Starter Beacon (built-in)</div>
+      <div class="controls">
+        <button id="btnWire" type="button">Wire</button>
+        <button id="btnSpin" type="button" class="active">Spin</button>
+        <button id="btnReset" type="button">Reset</button>
+      </div>
+    </header>
+    <canvas id="c"></canvas>
+    <footer>
+      <span id="stats">0 verts • 0 tris</span>
+      <span id="hint">Drag orbit • Pinch zoom</span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById('c');
+      const ctx = canvas.getContext('2d');
+      const titleEl = document.getElementById('modelTitle');
+      const statsEl = document.getElementById('stats');
+      const hintEl = document.getElementById('hint');
+      const btnWire = document.getElementById('btnWire');
+      const btnSpin = document.getElementById('btnSpin');
+      const btnReset = document.getElementById('btnReset');
+
+      let wireframe = false;
+      let autoSpin = true;
+      let rotY = 0.65;
+      let rotX = 0.35;
+      let zoom = 3.6;
+      const pointers = new Map();
+      let lastPinch = 0;
+
+      let meshVerts = [];
+      let meshTris = [];
+      let width = 1;
+      let height = 1;
+      let dpr = 1;
+
+      function setDefaultCube() {
+        const v = [
+          [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+          [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]
+        ];
+        const t = [
+          [0, 2, 1], [0, 3, 2],
+          [4, 5, 6], [4, 6, 7],
+          [0, 1, 5], [0, 5, 4],
+          [2, 3, 7], [2, 7, 6],
+          [0, 4, 7], [0, 7, 3],
+          [1, 2, 6], [1, 6, 5]
+        ];
+        normalizeAndSetMesh('Starter Cube (upload .glb to preview)', v, t);
+      }
+
+      function normalizeAndSetMesh(name, verts, tris) {
+        if (!verts.length || !tris.length) {
+          hintEl.textContent = 'No triangle mesh found';
+          return;
+        }
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (let i = 0; i < verts.length; i++) {
+          const p = verts[i];
+          if (p[0] < minX) minX = p[0];
+          if (p[1] < minY) minY = p[1];
+          if (p[2] < minZ) minZ = p[2];
+          if (p[0] > maxX) maxX = p[0];
+          if (p[1] > maxY) maxY = p[1];
+          if (p[2] > maxZ) maxZ = p[2];
+        }
+        const cx = (minX + maxX) * 0.5;
+        const cy = (minY + maxY) * 0.5;
+        const cz = (minZ + maxZ) * 0.5;
+        const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 0.0001);
+        const s = 2.0 / span;
+
+        meshVerts = verts.map(p => [(p[0] - cx) * s, -(p[1] - cy) * s, (p[2] - cz) * s]);
+        meshTris = tris;
+        titleEl.textContent = name;
+        statsEl.textContent = meshVerts.length + ' verts • ' + meshTris.length + ' tris';
+        hintEl.textContent = 'Drag orbit • Pinch zoom';
+      }
+
+      function parseGlb(arrayBuffer, name) {
+        const dv = new DataView(arrayBuffer);
+        if (dv.byteLength < 20) throw new Error('GLB too small');
+        const magic = dv.getUint32(0, true);
+        if (magic !== 0x46546C67) throw new Error('Invalid GLB header');
+        const version = dv.getUint32(4, true);
+        if (version !== 2) throw new Error('Unsupported GLB v' + version);
+
+        let offset = 12;
+        let jsonDoc = null;
+        let binStart = 0;
+        let binLength = 0;
+        while (offset + 8 <= dv.byteLength) {
+          const chunkLen = dv.getUint32(offset, true);
+          const chunkType = dv.getUint32(offset + 4, true);
+          offset += 8;
+          if (chunkType === 0x4E4F534A) {
+            const textBytes = new Uint8Array(arrayBuffer, offset, chunkLen);
+            const text = new TextDecoder('utf-8').decode(textBytes);
+            jsonDoc = JSON.parse(text);
+          } else if (chunkType === 0x004E4942) {
+            binStart = offset;
+            binLength = chunkLen;
+          }
+          offset += chunkLen;
+        }
+        if (!jsonDoc || !binLength) throw new Error('Missing JSON or BIN chunk');
+
+        const accessors = jsonDoc.accessors || [];
+        const bufferViews = jsonDoc.bufferViews || [];
+        const meshes = jsonDoc.meshes || [];
+        const allVerts = [];
+        const allTris = [];
+
+        for (let m = 0; m < meshes.length; m++) {
+          const prims = meshes[m].primitives || [];
+          for (let p = 0; p < prims.length; p++) {
+            const prim = prims[p];
+            if (prim.mode !== undefined && prim.mode !== 4) continue;
+            const posIdx = prim.attributes && prim.attributes.POSITION;
+            if (posIdx === undefined) continue;
+            const posAcc = accessors[posIdx];
+            const posBv = bufferViews[posAcc.bufferView];
+            const posBase = binStart + (posBv.byteOffset || 0) + (posAcc.byteOffset || 0);
+            const posStride = posBv.byteStride || 12;
+            const vOffset = allVerts.length;
+
+            for (let i = 0; i < posAcc.count; i++) {
+              const b = posBase + i * posStride;
+              allVerts.push([
+                dv.getFloat32(b, true),
+                dv.getFloat32(b + 4, true),
+                dv.getFloat32(b + 8, true)
+              ]);
+            }
+
+            if (prim.indices !== undefined) {
+              const idxAcc = accessors[prim.indices];
+              const idxBv = bufferViews[idxAcc.bufferView];
+              const idxBase = binStart + (idxBv.byteOffset || 0) + (idxAcc.byteOffset || 0);
+              const ct = idxAcc.componentType;
+              const readIdx = function (k) {
+                if (ct === 5121) return dv.getUint8(idxBase + k);
+                if (ct === 5123) return dv.getUint16(idxBase + k * 2, true);
+                return dv.getUint32(idxBase + k * 4, true);
+              };
+              for (let k = 0; k + 2 < idxAcc.count; k += 3) {
+                allTris.push([vOffset + readIdx(k), vOffset + readIdx(k + 1), vOffset + readIdx(k + 2)]);
+              }
+            } else {
+              for (let k = 0; k + 2 < posAcc.count; k += 3) {
+                allTris.push([vOffset + k, vOffset + k + 1, vOffset + k + 2]);
+              }
+            }
+          }
+        }
+        normalizeAndSetMesh(name, allVerts, allTris);
+      }
+
+      window.loadGlbBase64 = function (name, b64) {
+        try {
+          const binStr = atob(b64);
+          const bytes = new Uint8Array(binStr.length);
+          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+          parseGlb(bytes.buffer, name);
+          rotY = 0.65;
+          rotX = 0.35;
+          zoom = 3.6;
+        } catch (err) {
+          console.error('GLB parse error: ' + err.message);
+          hintEl.textContent = 'Parse error: ' + err.message;
+        }
+      };
+
+      window.showDefaultPreview = function () {
+        setDefaultCube();
+      };
+
+      function resize() {
+        const rect = canvas.getBoundingClientRect();
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        width = Math.max(1, Math.floor(rect.width * dpr));
+        height = Math.max(1, Math.floor(rect.height * dpr));
+        if (canvas.width !== width || canvas.height !== height) {
+          canvas.width = width;
+          canvas.height = height;
+        }
+      }
+
+      window.addEventListener('resize', resize);
+      if (window.ResizeObserver) {
+        new ResizeObserver(resize).observe(canvas);
+      }
+
+      function draw() {
+        resize();
+        ctx.clearRect(0, 0, width, height);
+
+        const cy = Math.cos(rotY), sy = Math.sin(rotY);
+        const cx = Math.cos(rotX), sx = Math.sin(rotX);
+        const fov = Math.min(width, height) * 0.85;
+        const hw = width * 0.5;
+        const hh = height * 0.5;
+
+        // Subtle horizon grid
+        ctx.strokeStyle = 'rgba(87, 165, 255, 0.14)';
+        ctx.lineWidth = Math.max(1, dpr * 0.8);
+        ctx.beginPath();
+        for (let g = -4; g <= 4; g++) {
+          const x1 = g * 0.55;
+          const pA = projPt(x1, 1.05, -2.2, cy, sy, cx, sx, fov, hw, hh);
+          const pB = projPt(x1, 1.05, 2.2, cy, sy, cx, sx, fov, hw, hh);
+          if (pA && pB) { ctx.moveTo(pA[0], pA[1]); ctx.lineTo(pB[0], pB[1]); }
+          const pC = projPt(-2.2, 1.05, x1, cy, sy, cx, sx, fov, hw, hh);
+          const pD = projPt(2.2, 1.05, x1, cy, sy, cx, sx, fov, hw, hh);
+          if (pC && pD) { ctx.moveTo(pC[0], pC[1]); ctx.lineTo(pD[0], pD[1]); }
+        }
+        ctx.stroke();
+
+        const projected = new Array(meshVerts.length);
+        for (let i = 0; i < meshVerts.length; i++) {
+          const v = meshVerts[i];
+          const x1 = v[0] * cy - v[2] * sy;
+          const z1 = v[0] * sy + v[2] * cy;
+          const y1 = v[1] * cx - z1 * sx;
+          const z2 = v[1] * sx + z1 * cx + zoom;
+          const inv = z2 > 0.1 ? (fov / z2) : 0;
+          projected[i] = [hw + x1 * inv, hh + y1 * inv, z2, x1, y1, z1];
+        }
+
+        const tris = new Array(meshTris.length);
+        let drawCount = 0;
+        const maxDraw = Math.min(meshTris.length, 6000);
+        const step = Math.max(1, Math.floor(meshTris.length / maxDraw));
+        for (let i = 0; i < meshTris.length; i += step) {
+          const t = meshTris[i];
+          const a = projected[t[0]], b = projected[t[1]], c = projected[t[2]];
+          if (!a || !b || !c) continue;
+          if (a[2] <= 0.1 || b[2] <= 0.1 || c[2] <= 0.1) continue;
+          const depth = (a[2] + b[2] + c[2]) / 3;
+          tris[drawCount++] = { a, b, c, depth };
+        }
+        tris.length = drawCount;
+        tris.sort((p, q) => q.depth - p.depth);
+
+        ctx.lineWidth = Math.max(1, dpr);
+        for (let i = 0; i < drawCount; i++) {
+          const f = tris[i];
+          const a = f.a, b = f.b, c = f.c;
+          if (wireframe) {
+            ctx.strokeStyle = '#7CE0C3';
+            ctx.beginPath();
+            ctx.moveTo(a[0], a[1]);
+            ctx.lineTo(b[0], b[1]);
+            ctx.lineTo(c[0], c[1]);
+            ctx.closePath();
+            ctx.stroke();
+          } else {
+            const ux = b[0] - a[0], uy = b[1] - a[1];
+            const vx = c[0] - a[0], vy = c[1] - a[1];
+            const cross2d = ux * vy - uy * vx;
+            const e1x = b[3] - a[3], e1y = b[4] - a[4], e1z = b[5] - a[5];
+            const e2x = c[3] - a[3], e2y = c[4] - a[4], e2z = c[5] - a[5];
+            let nx = e1y * e2z - e1z * e2y;
+            let ny = e1z * e2x - e1x * e2z;
+            let nz = e1x * e2y - e1y * e2x;
+            const nl = Math.hypot(nx, ny, nz) || 1;
+            nx /= nl; ny /= nl; nz /= nl;
+            if (cross2d < 0) { nx = -nx; ny = -ny; nz = -nz; }
+            const light = Math.max(0.22, Math.min(1, nx * -0.45 + ny * -0.6 + nz * -0.65));
+            const r = Math.round(52 + light * 80);
+            const g = Math.round(128 + light * 100);
+            const bl = Math.round(160 + light * 90);
+            ctx.fillStyle = 'rgb(' + r + ',' + g + ',' + bl + ')';
+            ctx.strokeStyle = 'rgba(15, 17, 23, 0.28)';
+            ctx.beginPath();
+            ctx.moveTo(a[0], a[1]);
+            ctx.lineTo(b[0], b[1]);
+            ctx.lineTo(c[0], c[1]);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+
+        if (autoSpin && pointers.size === 0) {
+          rotY += 0.008;
+        }
+        requestAnimationFrame(draw);
+      }
+
+      function projPt(x, y, z, cy, sy, cx, sx, fov, hw, hh) {
+        const x1 = x * cy - z * sy;
+        const z1 = x * sy + z * cy;
+        const y1 = y * cx - z1 * sx;
+        const z2 = y * sx + z1 * cx + zoom;
+        if (z2 <= 0.15) return null;
+        const s = fov / z2;
+        return [hw + x1 * s, hh + y1 * s];
+      }
+
+      canvas.addEventListener('pointerdown', e => {
+        canvas.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        lastPinch = 0;
+      });
+      canvas.addEventListener('pointerup', e => {
+        pointers.delete(e.pointerId);
+        lastPinch = 0;
+      });
+      canvas.addEventListener('pointercancel', e => {
+        pointers.delete(e.pointerId);
+        lastPinch = 0;
+      });
+      canvas.addEventListener('pointermove', e => {
+        const prev = pointers.get(e.pointerId);
+        if (!prev) return;
+        const dx = e.clientX - prev.x;
+        const dy = e.clientY - prev.y;
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.size === 1) {
+          rotY += dx * 0.012;
+          rotX = Math.max(-1.35, Math.min(1.35, rotX + dy * 0.012));
+        } else if (pointers.size >= 2) {
+          const pts = Array.from(pointers.values());
+          const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+          if (lastPinch > 0) {
+            zoom = Math.max(1.4, Math.min(12, zoom - (d - lastPinch) * 0.012));
+          }
+          lastPinch = d;
+        }
+      });
+
+      btnWire.addEventListener('click', () => {
+        wireframe = !wireframe;
+        btnWire.classList.toggle('active', wireframe);
+      });
+      btnSpin.addEventListener('click', () => {
+        autoSpin = !autoSpin;
+        btnSpin.classList.toggle('active', autoSpin);
+      });
+      btnReset.addEventListener('click', () => {
+        rotY = 0.65; rotX = 0.35; zoom = 3.6;
+      });
+
+      setDefaultCube();
+      requestAnimationFrame(draw);
+    })();
+  </script>
+</body>
+</html>

@@ -74,7 +74,7 @@ class GodotRunnerActivity : GodotActivity() {
 
     override fun onDestroy() {
         if (captureReceiverRegistered) {
-            unregisterReceiver(captureReceiver)
+            runCatching { unregisterReceiver(captureReceiver) }
             captureReceiverRegistered = false
         }
         notifyService(McpForegroundService.EVENT_RUNNER_STOPPED)

@@ -49,11 +49,15 @@ class McpHttpServer(
                 post("/mcp") {
                     val rawBody = call.receiveText()
                     val responseJson = handleJsonRpc(rawBody)
-                    call.respondText(
-                        text = responseJson.toString(),
-                        contentType = ContentType.Application.Json,
-                        status = HttpStatusCode.OK
-                    )
+                    if (responseJson == null) {
+                        call.respondText("", ContentType.Application.Json, HttpStatusCode.Accepted)
+                    } else {
+                        call.respondText(
+                            text = responseJson.toString(),
+                            contentType = ContentType.Application.Json,
+                            status = HttpStatusCode.OK
+                        )
+                    }
                 }
             }
         }
@@ -70,12 +74,14 @@ class McpHttpServer(
         TerminalLogBuffer.append("[MCP] Server stopped")
     }
 
-    private suspend fun handleJsonRpc(rawBody: String): JSONObject {
+    private suspend fun handleJsonRpc(rawBody: String): JSONObject? {
         var requestId: Any = JSONObject.NULL
+        var hasId = false
         return try {
             val req = JSONObject(rawBody)
             if (req.has("id") && !req.isNull("id")) {
                 requestId = req.get("id")
+                hasId = true
             }
             val method = req.optString("method", "")
             val params = req.optJSONObject("params") ?: JSONObject()
@@ -84,21 +90,25 @@ class McpHttpServer(
                 return rpcError(requestId, -32600, "Missing JSON-RPC method")
             }
 
+            // Per JSON-RPC 2.0 / MCP Streamable HTTP: notifications (no id) get 202 Accepted.
+            if (!hasId || method.startsWith("notifications/")) {
+                TerminalLogBuffer.append("[MCP] <- $method (notification)")
+                return null
+            }
+
             McpState.recordRequest(method)
             TerminalLogBuffer.append("[MCP] <- $method")
 
             val result: JSONObject = when (method) {
-                "initialize" -> JSONObject()
+                "initialize", "server/discover" -> JSONObject()
                     .put("protocolVersion", "2024-11-05")
                     .put("capabilities", JSONObject().put("tools", JSONObject().put("listChanged", false)))
                     .put(
                         "serverInfo",
                         JSONObject()
                             .put("name", "vibegodot-mcp")
-                            .put("version", "0.1.0")
+                            .put("version", "0.1.2")
                     )
-
-                "notifications/initialized" -> JSONObject().put("ok", true)
 
                 "ping" -> JSONObject().put("ok", true)
 
@@ -113,6 +123,8 @@ class McpHttpServer(
                 // Direct JSON-RPC tool method convenience
                 "write_file",
                 "write_gdscript",
+                "read_file",
+                "delete_file",
                 "upload_asset",
                 "run_scene",
                 "get_terminal_logs",
@@ -159,6 +171,39 @@ class McpHttpServer(
                     .put("path", "res://$normalized")
                     .put("absolutePath", file.absolutePath)
                     .put("bytes", content.toByteArray(Charsets.UTF_8).size)
+                    .toString()
+            }
+
+            "read_file" -> {
+                val path = args.optString("path", "")
+                if (path.isBlank()) {
+                    throw IllegalArgumentException("Missing required argument: path")
+                }
+                val content = withContext(Dispatchers.IO) {
+                    ProjectWorkspace.readTextFile(context, path)
+                }
+                val normalized = ProjectWorkspace.normalizeRelativePath(path)
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("path", "res://$normalized")
+                    .put("content", content)
+                    .toString()
+            }
+
+            "delete_file" -> {
+                val path = args.optString("path", "")
+                if (path.isBlank()) {
+                    throw IllegalArgumentException("Missing required argument: path")
+                }
+                val deleted = withContext(Dispatchers.IO) {
+                    ProjectWorkspace.deleteFile(context, path)
+                }
+                val normalized = ProjectWorkspace.normalizeRelativePath(path)
+                TerminalLogBuffer.append("[MCP] Delete res://$normalized -> $deleted")
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("path", "res://$normalized")
+                    .put("deleted", deleted)
                     .toString()
             }
 
@@ -293,6 +338,24 @@ class McpHttpServer(
                         .put("path", prop("string", "GDScript path, e.g. res://MapLoader.gd"))
                         .put("content", prop("string", "GDScript source code.")),
                     required = listOf("path", "content")
+                )
+            )
+            .put(
+                toolDef(
+                    name = "read_file",
+                    description = "Read a UTF-8 text file from the VibeGodot project workspace.",
+                    props = JSONObject()
+                        .put("path", prop("string", "Relative path or res:// path inside project.")),
+                    required = listOf("path")
+                )
+            )
+            .put(
+                toolDef(
+                    name = "delete_file",
+                    description = "Delete a file or directory inside the VibeGodot project workspace.",
+                    props = JSONObject()
+                        .put("path", prop("string", "Relative path or res:// path to delete.")),
+                    required = listOf("path")
                 )
             )
             .put(

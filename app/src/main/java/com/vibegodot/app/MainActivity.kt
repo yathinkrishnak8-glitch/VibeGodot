@@ -6,7 +6,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Base64
+import android.view.MotionEvent
+import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -50,6 +56,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -63,12 +70,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,11 +100,14 @@ import com.vibegodot.app.core.TerminalLogBuffer
 import com.vibegodot.app.mcp.McpForegroundService
 import com.vibegodot.app.mcp.McpState
 import com.vibegodot.app.ui.VibeGodotTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
 
-    private var pendingTab by mutableIntStateOf(TAB_MCP)
+    private var deepLinkTab by mutableIntStateOf(-1)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -110,13 +123,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ProjectWorkspace.ensureSeeded(this)
-        pendingTab = extractTabFromIntent(intent)
+        if (savedInstanceState == null && intent.hasExtra(EXTRA_OPEN_TAB)) {
+            deepLinkTab = extractTabFromIntent(intent)
+        }
 
         setContent {
             VibeGodotTheme {
+                var selectedTab by rememberSaveable { mutableIntStateOf(TAB_MCP) }
+                LaunchedEffect(deepLinkTab) {
+                    if (deepLinkTab in TAB_MCP..TAB_TERMINAL) {
+                        selectedTab = deepLinkTab
+                        deepLinkTab = -1
+                    }
+                }
                 VibeGodotShell(
-                    selectedTab = pendingTab,
-                    onSelectTab = { pendingTab = it },
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it },
                     onToggleServer = { enable -> toggleMcpServer(enable) },
                     onToggleWakeLock = { enabled ->
                         McpState.update { it.copy(wakeLockEnabled = enabled) }
@@ -133,7 +155,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingTab = extractTabFromIntent(intent)
+        if (intent.hasExtra(EXTRA_OPEN_TAB)) {
+            deepLinkTab = extractTabFromIntent(intent)
+        }
     }
 
     private fun extractTabFromIntent(intent: Intent?): Int {
@@ -399,6 +423,8 @@ private fun McpControlTab(
                 listOf(
                     "write_file(path, content)",
                     "write_gdscript(path, content)",
+                    "read_file(path)",
+                    "delete_file(path)",
                     "upload_asset(path, base64)",
                     "run_scene(scene_path)",
                     "get_terminal_logs(lines)",
@@ -423,13 +449,27 @@ private fun ScriptEditorTab(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val presets = remember { listOf("MapLoader.gd", "main.tscn", "level.json", "project.godot") }
-    var selectedFile by remember { mutableStateOf("MapLoader.gd") }
+    val editableExtensions = remember { setOf("gd", "tscn", "tres", "json", "godot", "cfg", "txt", "md") }
+    var fileList by remember { mutableStateOf(listOf("MapLoader.gd", "main.tscn", "level.json", "project.godot")) }
+    var selectedFile by rememberSaveable { mutableStateOf("MapLoader.gd") }
     var editorText by remember { mutableStateOf("") }
+
+    fun refreshFiles() {
+        val discovered = ProjectWorkspace.listRelativeFilesByExtension(context, editableExtensions)
+            .filterNot { it.startsWith(".godot/") }
+        fileList = discovered.ifEmpty { listOf("MapLoader.gd", "main.tscn", "level.json", "project.godot") }
+        if (selectedFile !in fileList) {
+            selectedFile = fileList.first()
+        }
+    }
 
     fun loadFile(path: String) {
         editorText = runCatching { ProjectWorkspace.readTextFile(context, path) }
             .getOrElse { "# New file: res://$path\n" }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshFiles()
     }
 
     LaunchedEffect(selectedFile) {
@@ -443,17 +483,29 @@ private fun ScriptEditorTab(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            presets.forEach { fileName ->
-                FilterChip(
-                    selected = selectedFile == fileName,
-                    onClick = { selectedFile = fileName },
-                    label = { Text(fileName) }
-                )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                fileList.forEach { fileName ->
+                    FilterChip(
+                        selected = selectedFile == fileName,
+                        onClick = { selectedFile = fileName },
+                        label = { Text(fileName) }
+                    )
+                }
+            }
+            IconButton(onClick = {
+                refreshFiles()
+                loadFile(selectedFile)
+                onShowMessage("Refreshed workspace files")
+            }) {
+                Icon(Icons.Default.Refresh, contentDescription = "Refresh file list")
             }
         }
 
@@ -507,11 +559,16 @@ private fun ScriptEditorTab(
 
             Button(
                 onClick = {
+                    val targetScene = if (selectedFile.endsWith(".tscn", ignoreCase = true)) {
+                        "res://$selectedFile"
+                    } else {
+                        "res://main.tscn"
+                    }
                     runCatching {
                         ProjectWorkspace.writeTextFile(context, selectedFile, editorText)
                     }.onSuccess {
-                        TerminalLogBuffer.append("[Editor] Saved & launching main.tscn")
-                        onRunScene("res://main.tscn")
+                        TerminalLogBuffer.append("[Editor] Saved & launching $targetScene")
+                        onRunScene(targetScene)
                     }.onFailure {
                         onShowMessage("Run failed: ${it.message}")
                     }
@@ -526,88 +583,93 @@ private fun ScriptEditorTab(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 private fun ModelViewerTab() {
-    var mode by remember { mutableStateOf("local") }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sculptGlUrl = "https://stephaneginier.com/sculptgl/"
-    val offlinePreviewHtml = remember {
-        """
-        <!doctype html>
-        <html lang="en">
-        <head>
-          <meta charset="utf-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-          <style>
-            body { margin:0; background:#0F1117; color:#E6EAF2; font-family:sans-serif; display:flex; flex-direction:column; height:100vh; }
-            header { padding:10px 14px; background:#171B24; border-bottom:1px solid #333C50; font-size:14px; }
-            canvas { flex:1; width:100%; display:block; }
-            footer { padding:8px 14px; background:#171B24; font-size:12px; color:#ADB6C8; border-top:1px solid #333C50; }
-          </style>
-        </head>
-        <body>
-          <header>VibeGodot GLTF / Mesh Preview (Offline Ready)</header>
-          <canvas id="c"></canvas>
-          <footer>Drag to orbit wireframe preview • Switch to SculptGL for online sculpting</footer>
-          <script>
-            const c = document.getElementById('c');
-            const ctx = c.getContext('2d');
-            let rotY = 0.6, rotX = 0.4, dragging = false, lx = 0, ly = 0;
-            function resize() { c.width = c.clientWidth * devicePixelRatio; c.height = c.clientHeight * devicePixelRatio; }
-            window.addEventListener('resize', resize); resize();
-            const verts = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
-            const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
-            function proj(v) {
-              let [x,y,z] = v;
-              const cy = Math.cos(rotY), sy = Math.sin(rotY);
-              const cx = Math.cos(rotX), sx = Math.sin(rotX);
-              let x1 = x*cy - z*sy, z1 = x*sy + z*cy;
-              let y1 = y*cx - z1*sx, z2 = y*sx + z1*cx + 4.2;
-              const scale = Math.min(c.width, c.height) * 0.52 / z2;
-              return [c.width/2 + x1*scale, c.height/2 + y1*scale];
-            }
-            function draw() {
-              ctx.clearRect(0,0,c.width,c.height);
-              ctx.strokeStyle = '#252C3B';
-              ctx.lineWidth = 1;
-              for (let i = -4; i <= 4; i++) {
-                ctx.beginPath();
-                ctx.moveTo(c.width/2 + i*45*devicePixelRatio, c.height*0.72);
-                ctx.lineTo(c.width/2 + i*90*devicePixelRatio, c.height*0.92);
-                ctx.stroke();
-              }
-              ctx.strokeStyle = '#7CE0C3';
-              ctx.lineWidth = 2.5 * devicePixelRatio;
-              edges.forEach(([a,b]) => {
-                const p1 = proj(verts[a]), p2 = proj(verts[b]);
-                ctx.beginPath(); ctx.moveTo(p1[0],p1[1]); ctx.lineTo(p2[0],p2[1]); ctx.stroke();
-              });
-              if (!dragging) rotY += 0.008;
-              requestAnimationFrame(draw);
-            }
-            c.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
-            window.addEventListener('pointerup', () => dragging = false);
-            window.addEventListener('pointermove', e => {
-              if (!dragging) return;
-              rotY += (e.clientX - lx) * 0.01;
-              rotX += (e.clientY - ly) * 0.01;
-              lx = e.clientX; ly = e.clientY;
-            });
-            draw();
-          </script>
-        </body>
-        </html>
-        """.trimIndent()
+
+    val viewerHtml = remember {
+        context.assets.open("viewer/index.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
 
-    LaunchedEffect(mode, webViewRef) {
-        val wv = webViewRef ?: return@LaunchedEffect
-        if (mode == "sculptgl") {
+    var mode by rememberSaveable { mutableStateOf("local") }
+    var glbFiles by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedGlb by remember { mutableStateOf<String?>(null) }
+    var loadProgress by remember { mutableIntStateOf(0) }
+    var isLocalPageReady by remember { mutableStateOf(false) }
+    var lastLoadedMode by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewKey by remember { mutableIntStateOf(0) }
+    var rendererCrashed by remember { mutableStateOf(false) }
+
+    fun refreshGlbList() {
+        glbFiles = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("glb"))
+        if (selectedGlb != null && selectedGlb !in glbFiles) {
+            selectedGlb = null
+        }
+    }
+
+    fun loadViewerMode(wv: WebView, targetMode: String, force: Boolean = false) {
+        if (!force && lastLoadedMode == targetMode) return
+        lastLoadedMode = targetMode
+        errorMessage = null
+        loadProgress = 10
+        if (targetMode == "sculptgl") {
+            isLocalPageReady = false
             wv.loadUrl(sculptGlUrl)
         } else {
-            wv.loadDataWithBaseURL("https://localhost/", offlinePreviewHtml, "text/html", "UTF-8", null)
+            isLocalPageReady = false
+            wv.loadDataWithBaseURL("https://localhost/", viewerHtml, "text/html", "UTF-8", null)
+        }
+    }
+
+    fun injectSelectedGlb(wv: WebView, relPath: String?) {
+        if (relPath == null) {
+            wv.evaluateJavascript("window.showDefaultPreview && window.showDefaultPreview();", null)
+            return
+        }
+        scope.launch {
+            val payload = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = ProjectWorkspace.resolveSafePath(context, relPath)
+                    Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                }.getOrNull()
+            }
+            if (payload != null) {
+                val safeName = JSONObject.quote(relPath.substringAfterLast('/'))
+                wv.evaluateJavascript("window.loadGlbBase64 && window.loadGlbBase64($safeName, '$payload');", null)
+            } else {
+                TerminalLogBuffer.append("[Viewer] Failed to read res://$relPath")
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshGlbList()
+    }
+
+    LaunchedEffect(mode) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        loadViewerMode(wv, mode)
+    }
+
+    LaunchedEffect(isLocalPageReady, selectedGlb, mode) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (mode == "local" && isLocalPageReady) {
+            injectSelectedGlb(wv, selectedGlb)
+        }
+    }
+
+    DisposableEffect(webViewKey) {
+        onDispose {
+            webViewRef?.apply {
+                stopLoading()
+                destroy()
+            }
+            webViewRef = null
         }
     }
 
@@ -615,14 +677,14 @@ private fun ModelViewerTab() {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             FilterChip(
                 selected = mode == "local",
                 onClick = { mode = "local" },
-                label = { Text("GLTF Preview") }
+                label = { Text("GLB Preview") }
             )
             FilterChip(
                 selected = mode == "sculptgl",
@@ -630,28 +692,186 @@ private fun ModelViewerTab() {
                 label = { Text("SculptGL (Web)") }
             )
             Spacer(modifier = Modifier.weight(1f))
-            IconButton(onClick = { webViewRef?.reload() }) {
+            IconButton(onClick = {
+                refreshGlbList()
+                webViewRef?.let { loadViewerMode(it, mode, force = true) }
+            }) {
                 Icon(Icons.Default.Refresh, contentDescription = "Reload viewer")
             }
         }
 
-        AndroidView(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.allowFileAccess = false
-                    settings.cacheMode = WebSettings.LOAD_DEFAULT
-                    webViewClient = WebViewClient()
-                    webChromeClient = WebChromeClient()
-                    webViewRef = this
-                    loadDataWithBaseURL("https://localhost/", offlinePreviewHtml, "text/html", "UTF-8", null)
+        if (mode == "local" && glbFiles.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = selectedGlb == null,
+                    onClick = { selectedGlb = null },
+                    label = { Text("Starter Cube") }
+                )
+                glbFiles.forEach { glb ->
+                    FilterChip(
+                        selected = selectedGlb == glb,
+                        onClick = { selectedGlb = glb },
+                        label = { Text(glb.substringAfterLast('/')) }
+                    )
                 }
             }
-        )
+        }
+
+        if (loadProgress in 1..99) {
+            LinearProgressIndicator(
+                progress = { loadProgress / 100f },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            key(webViewKey) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.parseColor("#0F1117"))
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.setSupportZoom(false)
+                            settings.builtInZoomControls = false
+                            settings.displayZoomControls = false
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.cacheMode = WebSettings.LOAD_DEFAULT
+
+                            setOnTouchListener { v, event ->
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                                }
+                                false
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    loadProgress = 100
+                                    if (mode == "local" && url?.startsWith("https://localhost/") == true) {
+                                        isLocalPageReady = true
+                                    }
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        val desc = error?.description?.toString() ?: "Load error"
+                                        errorMessage = "Could not load ${request.url}: $desc"
+                                        loadProgress = 0
+                                        TerminalLogBuffer.append("[Viewer] Error: $desc")
+                                    }
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    rendererCrashed = true
+                                    errorMessage = "WebView renderer crashed — tap Retry"
+                                    TerminalLogBuffer.append("[Viewer] Renderer process gone")
+                                    return true
+                                }
+                            }
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
+                                }
+
+                                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                    consoleMessage?.let {
+                                        if (it.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                            TerminalLogBuffer.append("[Viewer JS] ${it.message()}")
+                                        }
+                                    }
+                                    return true
+                                }
+                            }
+
+                            webViewRef = this
+                            rendererCrashed = false
+                            loadViewerMode(this, mode, force = true)
+                        }
+                    }
+                )
+            }
+
+            errorMessage?.let { msg ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xEE0F1117))
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Viewer unavailable",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                errorMessage = null
+                                if (rendererCrashed) {
+                                    lastLoadedMode = null
+                                    webViewKey++
+                                } else {
+                                    webViewRef?.let { loadViewerMode(it, mode, force = true) }
+                                }
+                            }) {
+                                Text("Retry")
+                            }
+                            if (mode != "local") {
+                                OutlinedButton(onClick = {
+                                    errorMessage = null
+                                    if (rendererCrashed) {
+                                        lastLoadedMode = null
+                                        mode = "local"
+                                        webViewKey++
+                                    } else {
+                                        mode = "local"
+                                    }
+                                }) {
+                                    Text("Back to GLB Preview")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -664,7 +884,7 @@ private fun LiveTerminalTab(
     val state by McpState.state.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
-    var autoScroll by remember { mutableStateOf(true) }
+    var autoScroll by rememberSaveable { mutableStateOf(true) }
 
     LaunchedEffect(logs.size, autoScroll) {
         if (autoScroll && logs.isNotEmpty()) {
@@ -733,7 +953,7 @@ private fun LiveTerminalTab(
                                 line.contains("AndroidRuntime", ignoreCase = true) -> Color(0xFFFF6B6B)
                             line.contains("WARN", ignoreCase = true) -> Color(0xFFFFC857)
                             line.contains("[MCP]") -> Color(0xFF57A5FF)
-                            line.contains("[Runner]") || line.contains("Godot", ignoreCase = true) -> Color(0xFF7CE0C3)
+                            line.contains("[Runner]") || line.contains("[Viewer") || line.contains("Godot", ignoreCase = true) -> Color(0xFF7CE0C3)
                             else -> Color(0xFFD5DCE8)
                         }
                         Text(

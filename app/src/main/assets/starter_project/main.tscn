@@ -19,9 +19,9 @@ ambient_light_color = Color(0.68, 0.78, 0.92, 1)
 ambient_light_energy = 0.7
 fog_enabled = true
 fog_mode = 0
-fog_light_color = Color(0.24, 0.33, 0.46, 1)
-fog_density = 0.018
-fog_sky_affect = 0.35
+fog_light_color = Color(0.28, 0.40, 0.56, 1)
+fog_density = 0.014
+fog_sky_affect = 0.45
 
 [sub_resource type="StandardMaterial3D" id="FloorMat_1"]
 albedo_color = Color(0.15, 0.19, 0.26, 1)
@@ -29,7 +29,7 @@ roughness = 0.88
 
 [sub_resource type="PlaneMesh" id="FloorMesh_1"]
 material = SubResource("FloorMat_1")
-size = Vector2(80, 80)
+size = Vector2(240, 240)
 
 [sub_resource type="WorldBoundaryShape3D" id="FloorShape_1"]
 
