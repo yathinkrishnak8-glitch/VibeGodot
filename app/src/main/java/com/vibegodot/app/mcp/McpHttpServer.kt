@@ -52,7 +52,7 @@ class McpHttpServer(
                     val payload = JSONObject()
                         .put("ok", true)
                         .put("server", "vibegodot-mcp")
-                        .put("version", "0.3.1")
+                        .put("version", "0.3.2")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("endpoint", "http://$host:$port/mcp")
                     call.respondText(payload.toString(), ContentType.Application.Json, HttpStatusCode.OK)
@@ -113,13 +113,28 @@ class McpHttpServer(
             val result: JSONObject = when (method) {
                 "initialize", "server/discover" -> JSONObject()
                     .put("protocolVersion", "2024-11-05")
-                    .put("capabilities", JSONObject().put("tools", JSONObject().put("listChanged", false)))
+                    .put(
+                        "capabilities",
+                        JSONObject()
+                            .put("tools", JSONObject().put("listChanged", false))
+                            .put("resources", JSONObject().put("listChanged", false))
+                            .put("prompts", JSONObject().put("listChanged", false))
+                    )
                     .put(
                         "serverInfo",
                         JSONObject()
                             .put("name", "vibegodot-mcp")
-                            .put("version", "0.3.1")
+                            .put("version", "0.3.2")
                     )
+                    .put("instructions", McpGuide.INSTRUCTIONS_TEXT.trim())
+
+                "resources/list" -> JSONObject().put("resources", McpGuide.buildResourcesList())
+                "resources/read" -> McpGuide.readResource(params.optString("uri", ""))
+                "prompts/list" -> JSONObject().put("prompts", McpGuide.buildPromptsList())
+                "prompts/get" -> McpGuide.getPrompt(
+                    params.optString("name", ""),
+                    params.optJSONObject("arguments") ?: JSONObject()
+                )
 
                 "ping" -> JSONObject().put("ok", true)
                 "tools/list" -> JSONObject().put("tools", buildToolDefinitions())
@@ -137,6 +152,7 @@ class McpHttpServer(
                 "get_terminal_logs", "clear_terminal_logs", "capture_viewport",
                 "capture_app_screen", "navigate_tab",
                 "list_captures", "list_projects", "create_project",
+                "get_app_guide", "get_ui_map",
                 "switch_project", "delete_project", "validate_project",
                 "list_snapshots", "rollback_snapshot",
                 "runtime_scene_tree", "runtime_get_node", "runtime_set_node",
@@ -260,6 +276,19 @@ class McpHttpServer(
                 textOutput = JSONObject().put("dir", dir.ifBlank { "res://" }).put("files", files).toString()
             }
 
+            "get_app_guide" -> {
+                val topic = args.optString("topic", "all")
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("topic", topic)
+                    .put("markdown", McpGuide.getGuideMarkdown(topic))
+                    .toString()
+            }
+
+            "get_ui_map" -> {
+                textOutput = McpGuide.getUiMapJson(context).toString()
+            }
+
             "get_project_info" -> {
                 val ui = McpState.state.value
                 textOutput = withContext(Dispatchers.IO) {
@@ -269,7 +298,7 @@ class McpHttpServer(
                     val dataFiles = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("json", "tres"))
                     JSONObject()
                         .put("ok", true)
-                        .put("version", "0.3.1")
+                        .put("version", "0.3.2")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("workspacePath", ProjectWorkspace.projectDir(context).absolutePath)
                         .put("activeScene", ui.activeScene)
@@ -601,6 +630,9 @@ class McpHttpServer(
                 .put("base64", prop("string", "Base64 bytes.")), listOf("path", "base64")))
             .put(toolDef("list_project_files", "List files inside the active project.", JSONObject()
                 .put("dir", prop("string", "Optional directory.")), emptyList()))
+            .put(toolDef("get_app_guide", "Read VibeGodot architecture, workflows, schemas, or HQ open-world map playbook.", JSONObject()
+                .put("topic", prop("string", "overview, workflows, schemas, open_world, or all.")), emptyList()))
+            .put(toolDef("get_ui_map", "Return structured map of VibeGodot's 4 tabs, buttons, state, and endpoints.", JSONObject(), emptyList()))
             .put(toolDef("get_project_info", "Return active project summary, assets, and runner status.", JSONObject(), emptyList()))
             .put(toolDef("list_projects", "List all Godot projects stored on-device.", JSONObject(), emptyList()))
             .put(toolDef("create_project", "Create and switch to a new starter-seeded project.", JSONObject()

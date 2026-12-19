@@ -343,10 +343,11 @@ fun McpControlTab(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("AI Tools (35 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("AI Tools (37 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text("Requests: ${state.requestCount} • Last: ${state.lastRequestSummary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(modifier = Modifier.height(2.dp))
                 listOf(
+                    "Guides: get_app_guide, get_ui_map + MCP resources & prompts",
                     "Files: list, read, write, write_gdscript, delete, move, search, upload_asset",
                     "Projects: list/create/switch/delete_project, get_project_info, reset",
                     "Safety: validate_project, list_snapshots, rollback_snapshot",

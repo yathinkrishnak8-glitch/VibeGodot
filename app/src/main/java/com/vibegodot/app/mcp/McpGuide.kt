@@ -1,0 +1,216 @@
+package com.vibegodot.app.mcp
+
+import android.content.Context
+import com.vibegodot.app.core.AppScreenCapture
+import com.vibegodot.app.core.ProjectManager
+import com.vibegodot.app.core.ProjectWorkspace
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Self-documentation, UI layout map, MCP resources, and reusable workflow prompts
+ * so any AI client immediately understands VibeGodot's architecture, mobile Godot
+ * constraints, and best-practice loop for complex tasks (like building an HQ open-world map).
+ */
+object McpGuide {
+
+    const val INSTRUCTIONS_TEXT = """
+VibeGodot is an Android 15 (arm64-v8a) Godot 4.3 studio with an isolated :godot_runner process and an embedded MCP server at http://127.0.0.1:8765/mcp.
+
+Key rules:
+- Rendering backend is GL Compatibility (OpenGL ES 3.2 mobile). Keep draw calls modest, avoid heavy desktop-only volumetric fog/SDFGI/SSAO, and prefer baked/simple DirectionalLight3D + exponential fog + ProceduralSkyMaterial.
+- Every run_scene() packs the active project into a Godot 4.3 PCK v2 (incremental cache) and launches :godot_runner via --main-pack.
+- Call get_app_guide(topic="open_world") or get_ui_map() before large tasks.
+- Standard build loop: get_project_info -> validate_project -> edit scripts/level.json/models -> run_scene -> wait ~3-4s -> get_terminal_logs -> runtime_stats / runtime_scene_tree -> runtime_move_camera + capture_viewport from multiple angles -> fix errors -> runtime_set_node for live tweaks.
+- To inspect the VibeGodot app UI itself (MCP, Editor, Viewer GLES3/Canvas, Terminal), use navigate_tab(tab) and capture_app_screen(tab).
+"""
+
+    fun buildResourcesList(): JSONArray = JSONArray()
+        .put(resource("vibegodot://guide/overview", "VibeGodot App Layout & Architecture", "4-tab UI, isolated :godot_runner, PCK v2 packing, and hardware constraints.", "text/markdown"))
+        .put(resource("vibegodot://guide/workflows", "AI Build & Visual Debug Workflows", "Step-by-step loops for scripts, scenes, models, and live runtime inspection.", "text/markdown"))
+        .put(resource("vibegodot://guide/schemas", "level.json, MapLoader.gd & VibeBridge Schemas", "Exact JSON formats and GDScript hooks supported out of the box.", "text/markdown"))
+        .put(resource("vibegodot://guide/open_world", "HQ Open-World Map Playbook", "How to build a high-quality mobile open-world map in Godot 4.3 GL Compatibility.", "text/markdown"))
+
+    fun readResource(uri: String): JSONObject {
+        val topic = when (uri.trim()) {
+            "vibegodot://guide/overview" -> "overview"
+            "vibegodot://guide/workflows" -> "workflows"
+            "vibegodot://guide/schemas" -> "schemas"
+            "vibegodot://guide/open_world" -> "open_world"
+            else -> throw IllegalArgumentException("Unknown resource URI: $uri")
+        }
+        return JSONObject().put(
+            "contents",
+            JSONArray().put(
+                JSONObject()
+                    .put("uri", uri)
+                    .put("mimeType", "text/markdown")
+                    .put("text", getGuideMarkdown(topic))
+            )
+        )
+    }
+
+    fun buildPromptsList(): JSONArray = JSONArray()
+        .put(
+            JSONObject()
+                .put("name", "build_open_world_map")
+                .put("description", "Design, generate, validate, run, and visually verify an HQ mobile open-world map in VibeGodot.")
+                .put(
+                    "arguments",
+                    JSONArray()
+                        .put(JSONObject().put("name", "theme").put("description", "Biome/theme, e.g. misty highland valley, desert canyon, neon city").put("required", false))
+                        .put(JSONObject().put("name", "size").put("description", "World size in meters (default 300)").put("required", false))
+                )
+        )
+        .put(
+            JSONObject()
+                .put("name", "inspect_and_fix_scene")
+                .put("description", "Validate project, launch main scene, inspect logs + live stats + multi-angle screenshots, and fix issues.")
+                .put("arguments", JSONArray())
+        )
+
+    fun getPrompt(name: String, args: JSONObject): JSONObject {
+        val messageText = when (name) {
+            "build_open_world_map" -> {
+                val theme = args.optString("theme", "misty alpine valley with central tower, lakes, boulders, and pine forests")
+                val size = args.optString("size", "300")
+                """
+Build an HQ mobile-optimized open-world map in VibeGodot.
+Theme: $theme
+World size: ${size}m x ${size}m
+
+Follow this exact sequence:
+1. Call `get_project_info()` and `get_app_guide(topic="open_world")`.
+2. Create a dedicated project (`create_project`) or work in the active project; never lose existing files (auto-snapshots protect overwrites).
+3. Write a procedural terrain + MultiMeshInstance3D foliage/rock scatter GDScript (e.g. `res://OpenWorldGen.gd`) using FastNoiseLite, vertex colors/standard mobile materials, height-aligned water plane, and exponential fog matched to sky horizon.
+4. Wire it into a clean scene via `create_scene` (or `res://main.tscn`) with `WorldEnvironment`, `DirectionalLight3D`, `Camera3D` (touch fly-cam + pinch dolly + optional joystick/orbit), and collision.
+5. Call `validate_project()` and fix any errors/warnings.
+6. Call `run_scene(...)`, wait 4s, check `get_terminal_logs(lines=60)` and `runtime_stats()`.
+7. Visually inspect from at least 3 angles using `runtime_move_camera` + `capture_viewport` (hero overview, low ground-level shot, opposite angle). Fix floating props, horizon seams, lighting flatness, or FPS drops.
+8. Tune live lighting/fog/positions with `runtime_set_node` if needed, then persist final values back to scripts/level.json.
+""".trimIndent()
+            }
+            "inspect_and_fix_scene" -> """
+Run a full diagnostic pass on the active VibeGodot project:
+1. Call `get_project_info()` and `validate_project()`.
+2. Clear logs (`clear_terminal_logs`), call `run_scene("res://main.tscn")`, wait 4s.
+3. Check `get_terminal_logs(lines=80)`, `runtime_stats()`, and `runtime_scene_tree()`.
+4. Call `capture_viewport()` and inspect visually for framing, clipping, black bars, or lighting issues.
+5. Check Tab 3 viewer via `capture_app_screen(tab="viewer")` if 3D models exist.
+6. Fix every issue found, re-validate, and re-verify with a fresh screenshot.
+""".trimIndent()
+            else -> throw IllegalArgumentException("Unknown prompt: $name")
+        }
+        return JSONObject()
+            .put("description", "VibeGodot workflow prompt: $name")
+            .put(
+                "messages",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("content", JSONObject().put("type", "text").put("text", messageText))
+                )
+            )
+    }
+
+    fun getUiMapJson(context: Context): JSONObject {
+        val state = McpState.state.value
+        val tabs = JSONArray()
+            .put(JSONObject().put("index", 0).put("id", "mcp").put("title", "MCP Control")
+                .put("features", JSONArray(listOf("Server toggle (:8765)", "WakeLock switch", "Copy endpoint", "Multi-project switcher/create/import/export zip", "Reset starter", "Recent viewport capture strip", "35+ MCP tools summary"))))
+            .put(JSONObject().put("index", 1).put("id", "editor").put("title", "Script Editor")
+                .put("features", JSONArray(listOf("Dynamic editable file chips", "Validate button + banner", "Undo last snapshot button", "Refresh", "Monospace editor with line count", "Reload / Save / Run"))))
+            .put(JSONObject().put("index", 2).put("id", "viewer").put("title", "Model Viewer")
+                .put("features", JSONArray(listOf("Local 3D (GLES3 default + Canvas fallback)", "SculptGL WebView fallback", "Open GLB/OBJ from phone (SAF)", "Delete model", "Shaded/Wire/Both/Normals", "Spin/Grid/Axes/Cull/Info inspector", "Iso/Front/Side/Top camera presets"))))
+            .put(JSONObject().put("index", 3).put("id", "terminal").put("title", "Live Terminal")
+                .put("features", JSONArray(listOf("Filter chips (All/Errors/MCP/Godot)", "Scroll lock", "Search box", "Run shortcut", "Copy filtered logs", "Clear logs"))))
+
+        return JSONObject()
+            .put("ok", true)
+            .put("activeProject", ProjectManager.activeSlug(context))
+            .put("activeScene", state.activeScene)
+            .put("isServerRunning", state.isServerRunning)
+            .put("isGodotRunning", state.isGodotRunning)
+            .put("mainActivityVisible", AppScreenCapture.hasActiveActivity())
+            .put("mcpEndpoint", "http://${state.host}:${state.port}/mcp")
+            .put("vibeBridgeEndpoint", "tcp://127.0.0.1:8766")
+            .put("tabs", tabs)
+            .put("processes", JSONArray(listOf("com.vibegodot.app (UI + MCP server)", "com.vibegodot.app:godot_runner (Godot 4.3 + VibeBridge.gd)")))
+            .put("tip", "Use navigate_tab(tab) + capture_app_screen(tab) for app UI inspection, and runtime_move_camera + capture_viewport for Godot 3D inspection.")
+    }
+
+    fun getGuideMarkdown(topic: String): String {
+        val normalized = topic.trim().lowercase().ifBlank { "all" }
+        val overview = """
+# VibeGodot App Layout & Architecture
+- **Main Process (`com.vibegodot.app`)**: Hosts the 4-tab Jetpack Compose UI (`mcp`, `editor`, `viewer`, `terminal`), Ktor CIO MCP server (`127.0.0.1:8765/mcp`), `ProjectManager` (`filesDir/projects/<slug>/`), `SnapshotStore` (30 pre-write backups/project), `ProjectValidator`, and `AppScreenCapture`.
+- **Runner Process (`:godot_runner`)**: Runs `GodotRunnerActivity` (`org.godotengine:godot:4.3.0.stable`). On launch, `PckPacker` incrementally builds `filesDir/project.pck` (PCK v2 `GDPC`, SHA-256 cached) and mounts it via `--main-pack`.
+- **Live Runtime Bridge (`VibeBridge.gd`)**: Autoload TCP JSON server on `127.0.0.1:8766`, proxied by MCP `runtime_*` tools so AI can inspect/tweak live nodes and camera without restarting.
+- **Mobile Constraints**: Android 15 `arm64-v8a`, `gl_compatibility` (OpenGL ES 3.2). Keep draw calls reasonable (< 150–250 on mid-range Adreno), prefer `MultiMeshInstance3D` for foliage/rocks, avoid SDFGI/SSAO/volumetric fog.
+""".trimIndent()
+
+        val workflows = """
+# AI Workflows
+1. **Before Editing**: Call `get_project_info()` and `list_project_files()`. Never overwrite blind—read key files with `read_file` or inspect models with `inspect_model`.
+2. **Safety**: Every `write_file`/`write_gdscript`/`delete_file` auto-snapshots the old file (`list_snapshots`, `rollback_snapshot`). Run `validate_project()` before `run_scene()`.
+3. **3D Asset Inspection**: Upload `.glb` v2 or `.obj` via `upload_asset`, check bounds/tris/materials with `inspect_model(path)`, and show it to the user with `preview_model(path)` + `capture_app_screen(tab="viewer")`.
+4. **Live Godot Visual Loop**: `run_scene("res://main.tscn")` -> wait 3.5–4.5s -> `get_terminal_logs(60)` -> `runtime_stats()` -> `runtime_move_camera(position, look_at)` + `capture_viewport()` from multiple angles -> tweak live with `runtime_set_node` -> persist winning values into scripts/`level.json`.
+5. **App UI Verification**: Use `navigate_tab("mcp"|"editor"|"viewer"|"terminal")` + `capture_app_screen()`.
+""".trimIndent()
+
+        val schemas = """
+# Schemas
+## `res://level.json` (read by `MapLoader.gd`)
+```json
+{
+  "name": "World Name",
+  "sun_energy": 1.35,
+  "fog": { "enabled": true, "density": 0.014, "color": "#47668F" },
+  "camera": { "position": [0, 8, 22], "look_at": [0, 1.5, 0] },
+  "models": [
+    { "name": "Tower", "path": "res://assets/tower.glb", "position": [0,0,0], "rotation_deg": [0,0,0], "scale": [1,1,1], "auto_ground": true, "ground_y": 0.0, "spin_speed": 0.0 }
+  ],
+  "props": [
+    { "name": "Crate", "type": "box|sphere|cylinder", "position": [2,1,0], "size": [1,1,1], "color": "#FFB74D", "metallic": 0.1, "roughness": 0.55, "spin_speed": 0.0 }
+  ]
+}
+```
+## `VibeBridge` live commands (proxied via `runtime_*` MCP tools)
+- `runtime_scene_tree()`: hierarchy with `name`, `type`, `pos`, `children`.
+- `runtime_stats()`: `fps`, `draw_calls`, `objects_drawn`, `static_memory_mb`, `node_count`.
+- `runtime_get_node(path, prop?)` / `runtime_set_node(path, prop, value)`.
+- `runtime_move_camera(position, look_at | rotation_deg)`.
+- `runtime_eval(code)`: GDScript `Expression` with variables `(root, tree, cam)`.
+""".trimIndent()
+
+        val openWorld = """
+# HQ Open-World Map Playbook (Godot 4.3 Mobile GL Compatibility)
+1. **Terrain**: Build a procedural `ArrayMesh` heightfield via `FastNoiseLite` (`TYPE_SIMPLEX_SMOOTH`, 4–5 octaves, ridged mask for mountains, flat center clearing for HQ/spawn). Grid resolution `96x96`–`128x128` across `240m–360m` gives great silhouette with low vertex cost. Compute smooth vertex normals, apply **vertex colors** by elevation + slope (sand/water edge -> lush grass -> rocky cliff -> snow peak), and attach `create_trimesh_collision()`.
+2. **Sky, Lighting & Atmosphere**: Use `ProceduralSkyMaterial` (warm horizon, deeper zenith), one `DirectionalLight3D` (warm sun, `shadow_enabled = false` or low-res if needed), `ambient_light_source = 3` (sky), and **exponential fog** (`fog_mode = 0`, `fog_density = 0.004–0.01`) whose `fog_light_color` closely matches `sky_horizon_color` so terrain dissolves naturally with zero boxy edge.
+3. **Water**: Large semi-transparent/reflective-looking plane at sea level (`y = water_y`) with subtle animated normal/color drift via a lightweight GL Compatibility shader or `StandardMaterial3D` (`roughness = 0.12`, `metallic = 0.2`, `transparency = ALPHA`).
+4. **Foliage & Props via `MultiMeshInstance3D`**: Batch 200–600 trees (layered cone/sphere trunks + canopy), rocks, grass tufts, and ruins in **3–6 `MultiMeshInstance3D` nodes** instead of hundreds of individual `MeshInstance3D` nodes! This keeps draw calls tiny (< 30) and FPS locked at 60 on Adreno 612.
+5. **Landmarks & Composition**: Place 1–3 clear focal landmarks (watchtower, ruin arch, shrine, village huts, campfire glow via 1–2 `OmniLight3D`s) plus a winding dirt path mask leading the eye from spawn.
+6. **Camera & Feel**: Touch fly-cam (1-finger look, 2-finger pinch dolly) starting at a dramatic elevated hero vantage looking across the valley toward the main landmark. Add subtle ambient motion (floating clouds/birds/water shimmer/rotating beacon).
+7. **Verification**: Run `validate_project()`, launch with `run_scene()`, inspect `runtime_stats()` (check FPS & draw calls) and `get_terminal_logs()`. Capture at least 3 angles using `runtime_move_camera` + `capture_viewport()`:
+   - Hero overview shot
+   - Ground-level player perspective (check terrain grounding & tree placement)
+   - High top-down / opposite side (check seams, water height, sky horizon)
+   Fix any visual flaws before finishing!
+""".trimIndent()
+
+        return when (normalized) {
+            "overview" -> overview
+            "workflows" -> workflows
+            "schemas" -> schemas
+            "open_world", "openworld", "hq", "map" -> openWorld
+            else -> listOf(overview, workflows, schemas, openWorld).joinToString("\n\n---\n\n")
+        }
+    }
+
+    private fun resource(uri: String, name: String, desc: String, mime: String): JSONObject =
+        JSONObject()
+            .put("uri", uri)
+            .put("name", name)
+            .put("description", desc)
+            .put("mimeType", mime)
+}

@@ -9,7 +9,8 @@
 - Optional persistent release signing via GitHub Secrets (`VIBEGODOT_KEYSTORE_BASE64`, `VIBEGODOT_STORE_PASSWORD`, `VIBEGODOT_KEY_ALIAS`, `VIBEGODOT_KEY_PASSWORD`), falling back to debug keystore when unset.
 - Isolated `:godot_runner` mounts incremental PCK v2 (`GDPC`, 4-byte aligned, SHA-256 manifest cache) via `--main-pack`.
 
-## MCP TOOLS (35 tools at `http://127.0.0.1:8765/mcp`, JSON-RPC 2.0)
+## MCP TOOLS (37 tools + 4 resources + 2 prompts at `http://127.0.0.1:8765/mcp`, JSON-RPC 2.0)
+- **Guides & Self-Discovery**: `initialize.instructions`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get` (`build_open_world_map`, `inspect_and_fix_scene`), `get_app_guide(topic)`, `get_ui_map()`
 - **Files**: `list_project_files`, `read_file`, `write_file`, `write_gdscript`, `delete_file`, `rename_or_move_file`, `search_project_files`, `upload_asset`
 - **Projects**: `list_projects`, `create_project`, `switch_project`, `delete_project`, `get_project_info`, `reset_starter_project`
 - **Safety**: `validate_project`, `list_snapshots`, `rollback_snapshot`
