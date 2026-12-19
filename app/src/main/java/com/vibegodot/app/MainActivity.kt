@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vibegodot.app.core.AppScreenCapture
 import com.vibegodot.app.core.ProjectWorkspace
 import com.vibegodot.app.core.TerminalLogBuffer
 import com.vibegodot.app.mcp.McpForegroundService
@@ -121,6 +122,16 @@ class MainActivity : ComponentActivity() {
         if (intent.hasExtra(EXTRA_OPEN_TAB)) {
             deepLinkTab = extractTabFromIntent(intent)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppScreenCapture.attach(this)
+    }
+
+    override fun onPause() {
+        AppScreenCapture.detach(this)
+        super.onPause()
     }
 
     private fun extractTabFromIntent(intent: Intent?): Int =

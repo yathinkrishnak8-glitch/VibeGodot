@@ -343,7 +343,7 @@ fun McpControlTab(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("AI Tools (33 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("AI Tools (35 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text("Requests: ${state.requestCount} • Last: ${state.lastRequestSummary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(modifier = Modifier.height(2.dp))
                 listOf(
@@ -353,7 +353,7 @@ fun McpControlTab(
                     "Models: inspect_model, preview_model (GLB v2 + OBJ)",
                     "Scene: create_scene, update_level_json, run_scene, stop_scene",
                     "Runtime (VibeBridge :8766): scene_tree, stats, get/set_node, move_camera, eval",
-                    "Logs & Vision: get/clear_terminal_logs, capture_viewport, list_captures"
+                    "Logs & Vision: get/clear_terminal_logs, navigate_tab, capture_app_screen, capture_viewport, list_captures"
                 ).forEach { line ->
                     Text("• $line", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
                 }

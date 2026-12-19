@@ -3,6 +3,7 @@ package com.vibegodot.app.mcp
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import com.vibegodot.app.core.AppScreenCapture
 import com.vibegodot.app.core.ProjectManager
 import com.vibegodot.app.core.ProjectValidator
 import com.vibegodot.app.core.ProjectWorkspace
@@ -51,7 +52,7 @@ class McpHttpServer(
                     val payload = JSONObject()
                         .put("ok", true)
                         .put("server", "vibegodot-mcp")
-                        .put("version", "0.3.0")
+                        .put("version", "0.3.1")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("endpoint", "http://$host:$port/mcp")
                     call.respondText(payload.toString(), ContentType.Application.Json, HttpStatusCode.OK)
@@ -117,7 +118,7 @@ class McpHttpServer(
                         "serverInfo",
                         JSONObject()
                             .put("name", "vibegodot-mcp")
-                            .put("version", "0.3.0")
+                            .put("version", "0.3.1")
                     )
 
                 "ping" -> JSONObject().put("ok", true)
@@ -134,6 +135,7 @@ class McpHttpServer(
                 "preview_model", "create_scene", "update_level_json",
                 "run_scene", "stop_scene", "reset_starter_project",
                 "get_terminal_logs", "clear_terminal_logs", "capture_viewport",
+                "capture_app_screen", "navigate_tab",
                 "list_captures", "list_projects", "create_project",
                 "switch_project", "delete_project", "validate_project",
                 "list_snapshots", "rollback_snapshot",
@@ -267,7 +269,7 @@ class McpHttpServer(
                     val dataFiles = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("json", "tres"))
                     JSONObject()
                         .put("ok", true)
-                        .put("version", "0.3.0")
+                        .put("version", "0.3.1")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("workspacePath", ProjectWorkspace.projectDir(context).absolutePath)
                         .put("activeScene", ui.activeScene)
@@ -447,6 +449,43 @@ class McpHttpServer(
                 textOutput = JSONObject().put("ok", true).put("captures", arr).toString()
             }
 
+            "navigate_tab" -> {
+                val tabIndex = parseTabIndex(args.optString("tab", ""))
+                    ?: throw IllegalArgumentException("Unknown tab (use: mcp, editor, viewer, terminal or 0-3)")
+                McpState.update { it.copy(requestedTab = tabIndex) }
+                textOutput = JSONObject().put("ok", true).put("tabIndex", tabIndex).put("tab", tabName(tabIndex)).toString()
+            }
+
+            "capture_app_screen" -> {
+                val rawTab = args.optString("tab", "")
+                if (rawTab.isNotBlank()) {
+                    val tabIndex = parseTabIndex(rawTab)
+                        ?: throw IllegalArgumentException("Unknown tab (use: mcp, editor, viewer, terminal or 0-3)")
+                    McpState.update { it.copy(requestedTab = tabIndex) }
+                    delay(args.optLong("delay_ms", 450L).coerceIn(100L, 3000L))
+                }
+                val bytes = AppScreenCapture.capturePngBytes(context)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    extraImage = JSONObject()
+                        .put("type", "image")
+                        .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        .put("mimeType", "image/png")
+                    textOutput = JSONObject()
+                        .put("ok", true)
+                        .put("source", "MainActivity")
+                        .put("tab", rawTab.ifBlank { "current" })
+                        .put("bytes", bytes.size)
+                        .put("mimeType", "image/png")
+                        .toString()
+                } else {
+                    isError = true
+                    textOutput = JSONObject()
+                        .put("ok", false)
+                        .put("error", "VibeGodot MainActivity is not visible in foreground. Bring the app to front (or use capture_viewport while Godot is running).")
+                        .toString()
+                }
+            }
+
             "capture_viewport" -> {
                 val file = ProjectWorkspace.viewportFile(context)
                 val reqFlag = ProjectWorkspace.captureRequestFile(context)
@@ -601,6 +640,11 @@ class McpHttpServer(
                 .put("lines", prop("integer", "Number of lines.")), emptyList()))
             .put(toolDef("clear_terminal_logs", "Clear the terminal log buffer.", JSONObject(), emptyList()))
             .put(toolDef("list_captures", "List saved viewport screenshot history.", JSONObject(), emptyList()))
+            .put(toolDef("navigate_tab", "Switch the visible VibeGodot UI tab (mcp, editor, viewer, terminal).", JSONObject()
+                .put("tab", prop("string", "Target tab name or index: mcp|0, editor|1, viewer|2, terminal|3.")), listOf("tab")))
+            .put(toolDef("capture_app_screen", "Capture a PNG screenshot of any VibeGodot UI tab (including GLES3 SurfaceView).", JSONObject()
+                .put("tab", prop("string", "Optional tab to navigate to before capturing (mcp, editor, viewer, terminal)."))
+                .put("delay_ms", prop("integer", "Wait time after switching tab (default 450 ms).")), emptyList()))
             .put(toolDef("capture_viewport", "Capture a PNG screenshot from Godot SurfaceView.", JSONObject(), emptyList()))
             .put(toolDef("runtime_scene_tree", "Query the live scene tree from running Godot (via VibeBridge).", JSONObject(), emptyList()))
             .put(toolDef("runtime_stats", "Read live FPS, draw calls, memory, and node count.", JSONObject(), emptyList()))
@@ -629,6 +673,21 @@ class McpHttpServer(
             .put("name", name)
             .put("description", description)
             .put("inputSchema", JSONObject().put("type", "object").put("properties", props).put("required", reqArr))
+    }
+
+    private fun parseTabIndex(raw: String): Int? = when (raw.trim().lowercase()) {
+        "0", "mcp", "control", "server" -> 0
+        "1", "editor", "script", "code" -> 1
+        "2", "viewer", "model", "glb" -> 2
+        "3", "terminal", "logs", "log" -> 3
+        else -> null
+    }
+
+    private fun tabName(index: Int): String = when (index) {
+        0 -> "mcp"
+        1 -> "editor"
+        2 -> "viewer"
+        else -> "terminal"
     }
 
     private fun rpcError(id: Any, code: Int, message: String): JSONObject =
