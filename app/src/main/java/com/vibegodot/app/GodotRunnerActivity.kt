@@ -625,7 +625,7 @@ class GodotRunnerActivity : GodotActivity() {
     }
 
     private fun sendSidebarMessage(text: String, attachShot: Boolean) {
-        val surface = findGodotSurfaceView(window.decorView)
+        val surface = findSurfaceView(window.decorView)
         if (attachShot && surface != null && surface.width > 0 && surface.height > 0 && surface.holder?.surface?.isValid == true) {
             val bmp = Bitmap.createBitmap(surface.width, surface.height, Bitmap.Config.ARGB_8888)
             PixelCopy.request(surface, bmp, { result ->
