@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vibegodot.app.core.AppScreenCapture
+import com.vibegodot.app.core.FeedbackQueue
 import com.vibegodot.app.core.ProjectWorkspace
 import com.vibegodot.app.core.TerminalLogBuffer
 import com.vibegodot.app.mcp.McpForegroundService
@@ -79,6 +80,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ProjectWorkspace.ensureSeeded(this)
+        McpState.update {
+            it.copy(
+                activeScene = ProjectWorkspace.resolveMainScene(this),
+                pendingFeedbackCount = FeedbackQueue.pendingCount(this)
+            )
+        }
         if (savedInstanceState == null && intent.hasExtra(EXTRA_OPEN_TAB)) {
             deepLinkTab = extractTabFromIntent(intent)
         }
@@ -153,9 +160,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchScene(scenePath: String) {
-        TerminalLogBuffer.append("[UI] Launching :godot_runner -> $scenePath")
-        McpState.update { it.copy(activeScene = scenePath, isGodotRunning = true) }
-        startActivity(GodotRunnerActivity.createLaunchIntent(this, scenePath))
+        val resolved = scenePath.takeIf { it.isNotBlank() } ?: ProjectWorkspace.resolveMainScene(this)
+        TerminalLogBuffer.append("[UI] Launching :godot_runner -> $resolved")
+        McpState.update { it.copy(activeScene = resolved, isGodotRunning = true) }
+        startActivity(GodotRunnerActivity.createLaunchIntent(this, resolved))
     }
 
     companion object {

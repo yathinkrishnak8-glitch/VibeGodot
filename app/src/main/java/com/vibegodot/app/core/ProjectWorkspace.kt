@@ -84,9 +84,12 @@ object ProjectWorkspace {
             scriptCache.parentFile?.mkdirs()
             scriptCache.writeText("list=[]\n", Charsets.UTF_8)
         }
-        // Seed VibeBridge.gd into existing migrated projects if missing
+        // Seed or upgrade VibeBridge.gd when missing or outdated (< BRIDGE_VERSION 2)
         val bridgeFile = File(root, "VibeBridge.gd")
-        if (!bridgeFile.exists()) {
+        val needsBridgeUpgrade = !bridgeFile.exists() || runCatching {
+            !bridgeFile.readText(Charsets.UTF_8).contains("BRIDGE_VERSION := 2")
+        }.getOrDefault(false)
+        if (needsBridgeUpgrade) {
             runCatching {
                 context.assets.open("$STARTER_ASSET_ROOT/VibeBridge.gd").use { input ->
                     bridgeFile.outputStream().use { out -> input.copyTo(out) }
@@ -102,6 +105,27 @@ object ProjectWorkspace {
                 projectGodot.writeText(txt.trimEnd() + "\n" + addition, Charsets.UTF_8)
             }
         }
+    }
+
+    /**
+     * Parses `run/main_scene="res://..."` from active `project.godot`, verifying the scene exists.
+     * Falls back cleanly to `"res://main.tscn"` if unset or missing.
+     */
+    fun resolveMainScene(context: Context): String {
+        val root = ensureSeeded(context).canonicalFile
+        val projectGodot = File(root, "project.godot")
+        if (projectGodot.isFile) {
+            val text = runCatching { projectGodot.readText(Charsets.UTF_8) }.getOrDefault("")
+            val match = Regex("""(?m)^\s*run/main_scene\s*=\s*"([^"]+)"""").find(text)
+            val candidate = match?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (candidate.startsWith("res://") && candidate.endsWith(".tscn", ignoreCase = true)) {
+                val rel = normalizeRelativePath(candidate)
+                if (File(root, rel).isFile) {
+                    return "res://$rel"
+                }
+            }
+        }
+        return "res://main.tscn"
     }
 
     private fun copyAssetDir(context: Context, assetPath: String, targetDir: File) {
@@ -253,19 +277,24 @@ object ProjectWorkspace {
     }
 
     fun writeBinaryBase64(context: Context, path: String, base64Data: String): Pair<File, Int> {
-        val target = resolveSafePath(context, path)
-        if (target == ensureSeeded(context).canonicalFile) {
-            throw IllegalArgumentException("Invalid asset path: $path")
-        }
         val sanitized = if (base64Data.contains(",")) {
             base64Data.substringAfter(",")
         } else {
             base64Data
         }.trim()
         val bytes = Base64.decode(sanitized, Base64.DEFAULT)
+        val target = writeBinaryBytes(context, path, bytes)
+        return target to bytes.size
+    }
+
+    fun writeBinaryBytes(context: Context, path: String, bytes: ByteArray): File {
+        val target = resolveSafePath(context, path)
+        if (target == ensureSeeded(context).canonicalFile) {
+            throw IllegalArgumentException("Invalid asset path: $path")
+        }
         target.parentFile?.mkdirs()
         target.writeBytes(bytes)
-        return target to bytes.size
+        return target
     }
 
     fun listFiles(context: Context, dir: String = ""): JSONArray {

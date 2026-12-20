@@ -4,11 +4,13 @@ import android.content.Context
 import android.util.Base64
 import android.util.Log
 import com.vibegodot.app.core.AppScreenCapture
+import com.vibegodot.app.core.FeedbackQueue
 import com.vibegodot.app.core.ProjectManager
 import com.vibegodot.app.core.ProjectValidator
 import com.vibegodot.app.core.ProjectWorkspace
 import com.vibegodot.app.core.SnapshotStore
 import com.vibegodot.app.core.TerminalLogBuffer
+import com.vibegodot.app.core.TextureOptimizer
 import com.vibegodot.app.viewer.GlbParser
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -52,7 +54,7 @@ class McpHttpServer(
                     val payload = JSONObject()
                         .put("ok", true)
                         .put("server", "vibegodot-mcp")
-                        .put("version", "0.3.2")
+                        .put("version", "0.4.0")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("endpoint", "http://$host:$port/mcp")
                     call.respondText(payload.toString(), ContentType.Application.Json, HttpStatusCode.OK)
@@ -124,7 +126,7 @@ class McpHttpServer(
                         "serverInfo",
                         JSONObject()
                             .put("name", "vibegodot-mcp")
-                            .put("version", "0.3.2")
+                            .put("version", "0.4.0")
                     )
                     .put("instructions", McpGuide.INSTRUCTIONS_TEXT.trim())
 
@@ -152,6 +154,7 @@ class McpHttpServer(
                 "get_terminal_logs", "clear_terminal_logs", "capture_viewport",
                 "capture_app_screen", "navigate_tab",
                 "list_captures", "list_projects", "create_project",
+                "get_feedback_queue", "get_latest_feedback", "ack_feedback",
                 "get_app_guide", "get_ui_map",
                 "switch_project", "delete_project", "validate_project",
                 "list_snapshots", "rollback_snapshot",
@@ -262,12 +265,40 @@ class McpHttpServer(
             "upload_asset" -> {
                 val path = args.optString("path", "")
                 val base64 = args.optString("base64", "")
+                val optimize = args.optBoolean("optimize", false)
+                val maxSize = args.optInt("max_size", 512)
+                val quality = args.optInt("quality", 86)
                 if (path.isBlank() || base64.isBlank()) throw IllegalArgumentException("Missing path / base64")
-                val (file, size) = withContext(Dispatchers.IO) { ProjectWorkspace.writeBinaryBase64(context, path, base64) }
-                McpState.notifyWorkspaceChanged()
                 val norm = ProjectWorkspace.normalizeRelativePath(path)
-                TerminalLogBuffer.append("[MCP] Uploaded asset res://$norm ($size bytes)")
-                textOutput = JSONObject().put("ok", true).put("path", "res://$norm").put("absolutePath", file.absolutePath).put("bytes", size).toString()
+                val json = withContext(Dispatchers.IO) {
+                    val sanitized = if (base64.contains(",")) base64.substringAfter(",") else base64
+                    val rawBytes = Base64.decode(sanitized.trim(), Base64.DEFAULT)
+                    if (optimize && TextureOptimizer.isImagePath(norm)) {
+                        val opt = TextureOptimizer.optimize(rawBytes, norm, maxSize, quality)
+                        val file = ProjectWorkspace.writeBinaryBytes(context, norm, opt.bytes)
+                        JSONObject()
+                            .put("ok", true)
+                            .put("path", "res://$norm")
+                            .put("absolutePath", file.absolutePath)
+                            .put("bytes", opt.finalBytes)
+                            .put("originalBytes", opt.originalBytes)
+                            .put("optimized", opt.optimized)
+                            .put("format", opt.format)
+                            .put("dimensions", "${opt.finalWidth}x${opt.finalHeight}")
+                            .put("originalDimensions", "${opt.originalWidth}x${opt.originalHeight}")
+                    } else {
+                        val file = ProjectWorkspace.writeBinaryBytes(context, norm, rawBytes)
+                        JSONObject()
+                            .put("ok", true)
+                            .put("path", "res://$norm")
+                            .put("absolutePath", file.absolutePath)
+                            .put("bytes", rawBytes.size)
+                            .put("optimized", false)
+                    }
+                }
+                McpState.notifyWorkspaceChanged()
+                TerminalLogBuffer.append("[MCP] Uploaded asset res://$norm (${json.optInt("bytes")} bytes${if (json.optBoolean("optimized")) ", optimized" else ""})")
+                textOutput = json.toString()
             }
 
             "list_project_files" -> {
@@ -298,11 +329,13 @@ class McpHttpServer(
                     val dataFiles = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("json", "tres"))
                     JSONObject()
                         .put("ok", true)
-                        .put("version", "0.3.2")
+                        .put("version", "0.4.0")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("workspacePath", ProjectWorkspace.projectDir(context).absolutePath)
+                        .put("mainScene", ProjectWorkspace.resolveMainScene(context))
                         .put("activeScene", ui.activeScene)
                         .put("isGodotRunning", ui.isGodotRunning)
+                        .put("pendingFeedbackCount", FeedbackQueue.pendingCount(context))
                         .put("scenes", JSONArray(scenes.map { "res://$it" }))
                         .put("scripts", JSONArray(scripts.map { "res://$it" }))
                         .put("models", JSONArray(models.map { "res://$it" }))
@@ -442,7 +475,9 @@ class McpHttpServer(
             }
 
             "run_scene" -> {
-                val scenePath = args.optString("scene_path", "res://main.tscn").ifBlank { "res://main.tscn" }
+                val scenePath = args.optString("scene_path", "")
+                    .takeIf { it.isNotBlank() }
+                    ?: ProjectWorkspace.resolveMainScene(context)
                 McpState.update { it.copy(activeScene = scenePath, isGodotRunning = true) }
                 TerminalLogBuffer.append("[MCP] Launching :godot_runner -> $scenePath")
                 onRunScene(scenePath)
@@ -476,6 +511,61 @@ class McpHttpServer(
                 val arr = JSONArray()
                 files.forEach { f -> arr.put(JSONObject().put("name", f.name).put("sizeBytes", f.length()).put("modified", f.lastModified())) }
                 textOutput = JSONObject().put("ok", true).put("captures", arr).toString()
+            }
+
+            "get_feedback_queue" -> {
+                val includeAcked = args.optBoolean("include_acked", false)
+                val items = withContext(Dispatchers.IO) { FeedbackQueue.listJson(context, includeAcked) }
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("pendingCount", FeedbackQueue.pendingCount(context))
+                    .put("count", items.length())
+                    .put("items", items)
+                    .toString()
+            }
+
+            "get_latest_feedback" -> {
+                val reqId = args.optString("id", "").trim()
+                val includeAcked = args.optBoolean("include_acked", false)
+                val pair = withContext(Dispatchers.IO) {
+                    if (reqId.isNotBlank()) FeedbackQueue.getById(context, reqId)
+                    else FeedbackQueue.getLatest(context, includeAcked)
+                }
+                if (pair == null) {
+                    textOutput = JSONObject()
+                        .put("ok", true)
+                        .put("hasFeedback", false)
+                        .put("pendingCount", FeedbackQueue.pendingCount(context))
+                        .put("message", "No feedback captures in queue.")
+                        .toString()
+                } else {
+                    val (item, pngBytes) = pair
+                    val recentErrs = JSONArray()
+                    TerminalLogBuffer.getTail(150)
+                        .filter { it.contains("ERROR", true) || it.contains(" E/") || it.contains("WARN", true) }
+                        .takeLast(15)
+                        .forEach { recentErrs.put(it) }
+                    val meta = item.toJson()
+                        .put("ok", true)
+                        .put("hasFeedback", true)
+                        .put("pendingCount", FeedbackQueue.pendingCount(context))
+                        .put("recentTerminalErrors", recentErrs)
+                    extraImage = JSONObject()
+                        .put("type", "image")
+                        .put("data", Base64.encodeToString(pngBytes, Base64.NO_WRAP))
+                        .put("mimeType", "image/png")
+                    textOutput = meta.toString()
+                }
+            }
+
+            "ack_feedback" -> {
+                val id = args.optString("id", "").trim()
+                if (id.isBlank()) throw IllegalArgumentException("Missing required argument: id")
+                val ok = withContext(Dispatchers.IO) { FeedbackQueue.ack(context, id) }
+                val remaining = FeedbackQueue.pendingCount(context)
+                McpState.update { it.copy(pendingFeedbackCount = remaining) }
+                TerminalLogBuffer.append("[Feedback] Acked $id -> $ok ($remaining pending)")
+                textOutput = JSONObject().put("ok", ok).put("id", id).put("pendingCount", remaining).toString()
             }
 
             "navigate_tab" -> {
@@ -532,16 +622,20 @@ class McpHttpServer(
                 }
                 if (captured || (file.exists() && file.length() > 0L)) {
                     val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                    val ageMs = (System.currentTimeMillis() - file.lastModified()).coerceAtLeast(0L)
                     extraImage = JSONObject()
                         .put("type", "image")
                         .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
                         .put("mimeType", "image/png")
-                    textOutput = JSONObject()
+                    val meta = JSONObject()
                         .put("ok", true)
                         .put("freshCapture", captured)
+                        .put("lastCaptureAgeMs", ageMs)
+                        .put("isGodotRunning", McpState.state.value.isGodotRunning)
                         .put("bytes", bytes.size)
                         .put("mimeType", "image/png")
-                        .toString()
+                    if (!captured) meta.put("warning", "stale_cached_frame")
+                    textOutput = meta.toString()
                 } else {
                     isError = true
                     textOutput = JSONObject().put("ok", false).put("error", "No viewport screenshot available yet.").toString()
@@ -625,9 +719,12 @@ class McpHttpServer(
             .put(toolDef("search_project_files", "Case-insensitive text search across project files.", JSONObject()
                 .put("query", prop("string", "Search query."))
                 .put("dir", prop("string", "Optional subdirectory.")), listOf("query")))
-            .put(toolDef("upload_asset", "Upload Base64-encoded binary asset (GLB, OBJ, PNG).", JSONObject()
+            .put(toolDef("upload_asset", "Upload Base64-encoded binary asset (GLB, OBJ, PNG, JPG). Set optimize=true to resize/compress images.", JSONObject()
                 .put("path", prop("string", "Target path."))
-                .put("base64", prop("string", "Base64 bytes.")), listOf("path", "base64")))
+                .put("base64", prop("string", "Base64 bytes."))
+                .put("optimize", prop("boolean", "Resize/compress JPG or PNG on upload (default false)."))
+                .put("max_size", prop("integer", "Max dimension when optimize=true (default 512, 128..2048)."))
+                .put("quality", prop("integer", "JPEG quality when optimize=true (default 86, 40..98).")), listOf("path", "base64")))
             .put(toolDef("list_project_files", "List files inside the active project.", JSONObject()
                 .put("dir", prop("string", "Optional directory.")), emptyList()))
             .put(toolDef("get_app_guide", "Read VibeGodot architecture, workflows, schemas, or HQ open-world map playbook.", JSONObject()
@@ -672,6 +769,13 @@ class McpHttpServer(
                 .put("lines", prop("integer", "Number of lines.")), emptyList()))
             .put(toolDef("clear_terminal_logs", "Clear the terminal log buffer.", JSONObject(), emptyList()))
             .put(toolDef("list_captures", "List saved viewport screenshot history.", JSONObject(), emptyList()))
+            .put(toolDef("get_feedback_queue", "List user-captured in-run feedback reports (screenshot metadata, notes, camera, stats).", JSONObject()
+                .put("include_acked", prop("boolean", "Include acknowledged items (default false).")), emptyList()))
+            .put(toolDef("get_latest_feedback", "Fetch the latest user feedback capture (or specific id) with PNG image, note, camera, stats, and recent errors.", JSONObject()
+                .put("id", prop("string", "Optional feedback id (e.g. fb_173...)."))
+                .put("include_acked", prop("boolean", "Allow returning an acknowledged report if no pending ones exist.")), emptyList()))
+            .put(toolDef("ack_feedback", "Mark a user feedback capture as handled/acknowledged.", JSONObject()
+                .put("id", prop("string", "Feedback id to acknowledge.")), listOf("id")))
             .put(toolDef("navigate_tab", "Switch the visible VibeGodot UI tab (mcp, editor, viewer, terminal).", JSONObject()
                 .put("tab", prop("string", "Target tab name or index: mcp|0, editor|1, viewer|2, terminal|3.")), listOf("tab")))
             .put(toolDef("capture_app_screen", "Capture a PNG screenshot of any VibeGodot UI tab (including GLES3 SurfaceView).", JSONObject()
@@ -679,7 +783,7 @@ class McpHttpServer(
                 .put("delay_ms", prop("integer", "Wait time after switching tab (default 450 ms).")), emptyList()))
             .put(toolDef("capture_viewport", "Capture a PNG screenshot from Godot SurfaceView.", JSONObject(), emptyList()))
             .put(toolDef("runtime_scene_tree", "Query the live scene tree from running Godot (via VibeBridge).", JSONObject(), emptyList()))
-            .put(toolDef("runtime_stats", "Read live FPS, draw calls, memory, and node count.", JSONObject(), emptyList()))
+            .put(toolDef("runtime_stats", "Read live FPS, draw calls, primitives/tris, frame ms, VRAM/memory, node count, and active camera.", JSONObject(), emptyList()))
             .put(toolDef("runtime_get_node", "Inspect a live node transform/property.", JSONObject()
                 .put("path", prop("string", "Node path relative to current_scene."))
                 .put("prop", prop("string", "Optional property name.")), listOf("path")))

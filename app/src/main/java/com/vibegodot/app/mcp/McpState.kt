@@ -17,7 +17,9 @@ data class McpUiState(
     val requestCount: Int = 0,
     val workspaceVersion: Int = 0,
     val requestedPreviewModel: String? = null,
-    val requestedTab: Int? = null
+    val requestedTab: Int? = null,
+    val pendingFeedbackCount: Int = 0,
+    val lastFeedbackId: String? = null
 )
 
 object McpState {

@@ -35,21 +35,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vibegodot.app.core.ProjectWorkspace
 import com.vibegodot.app.core.TerminalLogBuffer
-import com.vibegodot.app.mcp.McpState
 
 @Composable
 fun LiveTerminalTab(
     onRunScene: (String) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val logs by TerminalLogBuffer.lines.collectAsStateWithLifecycle()
-    val state by McpState.state.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     var autoScroll by rememberSaveable { mutableStateOf(true) }
@@ -105,7 +106,7 @@ fun LiveTerminalTab(
                     label = { Text("Scroll", fontSize = 11.sp) }
                 )
             }
-            IconButton(onClick = { onRunScene(state.activeScene) }) {
+            IconButton(onClick = { onRunScene(ProjectWorkspace.resolveMainScene(context)) }) {
                 Icon(Icons.Default.PlayArrow, contentDescription = "Run scene")
             }
             IconButton(onClick = {

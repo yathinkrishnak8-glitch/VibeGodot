@@ -221,7 +221,7 @@ fun ScriptEditorTab(
                 onClick = {
                     val targetScene = if (selectedFile.endsWith(".tscn", ignoreCase = true)) {
                         "res://$selectedFile"
-                    } else "res://main.tscn"
+                    } else ProjectWorkspace.resolveMainScene(context)
                     runCatching {
                         ProjectWorkspace.writeTextFile(context, selectedFile, editorText)
                     }.onSuccess {

@@ -19,7 +19,9 @@ VibeGodot is an Android 15 (arm64-v8a) Godot 4.3 studio with an isolated :godot_
 
 Key rules:
 - Rendering backend is GL Compatibility (OpenGL ES 3.2 mobile). Keep draw calls modest, avoid heavy desktop-only volumetric fog/SDFGI/SSAO, and prefer baked/simple DirectionalLight3D + exponential fog + ProceduralSkyMaterial.
-- Every run_scene() packs the active project into a Godot 4.3 PCK v2 (incremental cache) and launches :godot_runner via --main-pack.
+- Every run_scene() packs the active project into a Godot 4.3 PCK v2 (incremental cache) and launches :godot_runner via --main-pack. Run buttons automatically honor `run/main_scene` from `project.godot`.
+- When the user clicks the in-run **CAP** overlay pill inside :godot_runner, it saves a clean PixelCopy frame + note + camera + stats to the feedback queue. Check `get_feedback_queue()` / `get_latest_feedback()` and call `ack_feedback(id)` once addressed.
+- For large textures, pass `optimize=true, max_size=512` to `upload_asset` to shrink PCK size and startup decode time.
 - Call get_app_guide(topic="open_world") or get_ui_map() before large tasks.
 - Standard build loop: get_project_info -> validate_project -> edit scripts/level.json/models -> run_scene -> wait ~3-4s -> get_terminal_logs -> runtime_stats / runtime_scene_tree -> runtime_move_camera + capture_viewport from multiple angles -> fix errors -> runtime_set_node for live tweaks.
 - To inspect the VibeGodot app UI itself (MCP, Editor, Viewer GLES3/Canvas, Terminal), use navigate_tab(tab) and capture_app_screen(tab).
@@ -117,7 +119,7 @@ Run a full diagnostic pass on the active VibeGodot project:
         val state = McpState.state.value
         val tabs = JSONArray()
             .put(JSONObject().put("index", 0).put("id", "mcp").put("title", "MCP Control")
-                .put("features", JSONArray(listOf("Server toggle (:8765)", "WakeLock switch", "Copy endpoint", "Multi-project switcher/create/import/export zip", "Reset starter", "Recent viewport capture strip", "35+ MCP tools summary"))))
+                .put("features", JSONArray(listOf("Server toggle (:8765)", "WakeLock switch", "Copy endpoint", "Multi-project switcher/create/import/export zip", "Reset starter (with confirm dialog)", "Feedback Inbox card (unread badge + copy prompt)", "Recent viewport capture strip", "40 MCP tools summary"))))
             .put(JSONObject().put("index", 1).put("id", "editor").put("title", "Script Editor")
                 .put("features", JSONArray(listOf("Dynamic editable file chips", "Validate button + banner", "Undo last snapshot button", "Refresh", "Monospace editor with line count", "Reload / Save / Run"))))
             .put(JSONObject().put("index", 2).put("id", "viewer").put("title", "Model Viewer")
@@ -135,7 +137,8 @@ Run a full diagnostic pass on the active VibeGodot project:
             .put("mcpEndpoint", "http://${state.host}:${state.port}/mcp")
             .put("vibeBridgeEndpoint", "tcp://127.0.0.1:8766")
             .put("tabs", tabs)
-            .put("processes", JSONArray(listOf("com.vibegodot.app (UI + MCP server)", "com.vibegodot.app:godot_runner (Godot 4.3 + VibeBridge.gd)")))
+            .put("processes", JSONArray(listOf("com.vibegodot.app (UI + MCP server)", "com.vibegodot.app:godot_runner (Godot 4.3 + VibeBridge.gd v2 + in-run CAP/FPS overlay)")))
+            .put("pendingFeedbackCount", state.pendingFeedbackCount)
             .put("tip", "Use navigate_tab(tab) + capture_app_screen(tab) for app UI inspection, and runtime_move_camera + capture_viewport for Godot 3D inspection.")
     }
 
@@ -177,7 +180,8 @@ Run a full diagnostic pass on the active VibeGodot project:
 ```
 ## `VibeBridge` live commands (proxied via `runtime_*` MCP tools)
 - `runtime_scene_tree()`: hierarchy with `name`, `type`, `pos`, `children`.
-- `runtime_stats()`: `fps`, `draw_calls`, `objects_drawn`, `static_memory_mb`, `node_count`.
+- `runtime_stats()`: `fps`, `draw_calls`, `objects_drawn`, `primitives`, `frame_process_ms`, `frame_physics_ms`, `static_memory_mb`, `video_mem_mb`, `texture_mem_mb`, `buffer_mem_mb`, `node_count`, `camera`.
+- Feedback Inbox: `get_feedback_queue()`, `get_latest_feedback(id?)`, `ack_feedback(id)`.
 - `runtime_get_node(path, prop?)` / `runtime_set_node(path, prop, value)`.
 - `runtime_move_camera(position, look_at | rotation_deg)`.
 - `runtime_eval(code)`: GDScript `Expression` with variables `(root, tree, cam)`.

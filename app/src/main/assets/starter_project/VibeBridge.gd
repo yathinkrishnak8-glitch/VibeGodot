@@ -7,6 +7,7 @@ extends Node
 const LISTEN_HOST := "127.0.0.1"
 const LISTEN_PORT := 8766
 const MAX_TREE_DEPTH := 6
+const BRIDGE_VERSION := 2
 
 var _server: TCPServer = null
 var _clients: Array[StreamPeerTCP] = []
@@ -88,14 +89,30 @@ func _handle_command(raw: String) -> Dictionary:
 			var node_count := 0
 			if root != null:
 				node_count = _count_nodes(root)
+			var cam_info = null
+			var active_cam := get_viewport().get_camera_3d()
+			if active_cam != null:
+				cam_info = {
+					"position": [snappedf(active_cam.global_position.x, 0.01), snappedf(active_cam.global_position.y, 0.01), snappedf(active_cam.global_position.z, 0.01)],
+					"rotation_degrees": [snappedf(active_cam.rotation_degrees.x, 0.05), snappedf(active_cam.rotation_degrees.y, 0.05), snappedf(active_cam.rotation_degrees.z, 0.05)],
+					"fov": snappedf(active_cam.fov, 0.1),
+				}
 			return {
 				"ok": true,
+				"bridge_version": BRIDGE_VERSION,
 				"fps": Engine.get_frames_per_second(),
 				"draw_calls": Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
 				"objects_drawn": Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
+				"primitives": Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME),
+				"frame_process_ms": snappedf(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, 0.05),
+				"frame_physics_ms": snappedf(Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0, 0.05),
 				"static_memory_mb": snappedf(Performance.get_monitor(Performance.MEMORY_STATIC) / (1024.0 * 1024.0), 0.01),
+				"video_mem_mb": snappedf(Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / (1024.0 * 1024.0), 0.01),
+				"texture_mem_mb": snappedf(Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / (1024.0 * 1024.0), 0.01),
+				"buffer_mem_mb": snappedf(Performance.get_monitor(Performance.RENDER_BUFFER_MEM_USED) / (1024.0 * 1024.0), 0.01),
 				"active_scene": "" if root == null else str(root.scene_file_path),
 				"node_count": node_count,
+				"camera": cam_info,
 			}
 
 		"get_node":

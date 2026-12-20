@@ -61,6 +61,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vibegodot.app.core.FeedbackItem
+import com.vibegodot.app.core.FeedbackQueue
 import com.vibegodot.app.core.ProjectManager
 import com.vibegodot.app.core.ProjectSummary
 import com.vibegodot.app.core.ProjectWorkspace
@@ -86,15 +88,18 @@ fun McpControlTab(
 
     var projects by remember { mutableStateOf<List<ProjectSummary>>(emptyList()) }
     var captures by remember { mutableStateOf<List<File>>(emptyList()) }
+    var feedbackItems by remember { mutableStateOf<List<FeedbackItem>>(emptyList()) }
     var showNewProjectDialog by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
     var newProjectName by remember { mutableStateOf("") }
 
     fun refreshMeta() {
         projects = ProjectManager.listProjects(context)
         captures = ProjectWorkspace.listCaptures(context)
+        feedbackItems = FeedbackQueue.list(context, includeAcked = false)
     }
 
-    LaunchedEffect(state.workspaceVersion, state.requestCount) {
+    LaunchedEffect(state.workspaceVersion, state.requestCount, state.pendingFeedbackCount) {
         refreshMeta()
     }
 
@@ -178,6 +183,27 @@ fun McpControlTab(
             },
             dismissButton = {
                 TextButton(onClick = { showNewProjectDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showResetConfirm) {
+        val activeSlug = ProjectManager.activeSlug(context)
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text("Reset '$activeSlug'?") },
+            text = { Text("This permanently replaces all files in '$activeSlug' with the starter template.") },
+            confirmButton = {
+                Button(onClick = {
+                    showResetConfirm = false
+                    ProjectWorkspace.ensureSeeded(context, forceReset = true)
+                    McpState.notifyWorkspaceChanged()
+                    refreshMeta()
+                    onShowMessage("Project '$activeSlug' reset to starter")
+                }) { Text("Reset") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) { Text("Cancel") }
             }
         )
     }
@@ -288,20 +314,91 @@ fun McpControlTab(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onRunScene(state.activeScene) }) {
+                    Button(onClick = { onRunScene(ProjectWorkspace.resolveMainScene(context)) }) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Run Scene")
                     }
-                    OutlinedButton(onClick = {
-                        ProjectWorkspace.ensureSeeded(context, forceReset = true)
-                        McpState.notifyWorkspaceChanged()
-                        refreshMeta()
-                        onShowMessage("Project reset to starter")
-                    }) {
+                    OutlinedButton(onClick = { showResetConfirm = true }) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Reset")
+                    }
+                }
+            }
+        }
+
+        if (feedbackItems.isNotEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Feedback Inbox (${feedbackItems.size} pending)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF38BDF8)
+                        )
+                        TextButton(onClick = {
+                            clipboard.setText(AnnotatedString("Check my latest VibeGodot feedback capture with get_latest_feedback() and fix the issue."))
+                            onShowMessage("Copied agent prompt")
+                        }) { Text("Copy Prompt") }
+                    }
+                    val latest = feedbackItems.first()
+                    val latestBmp = remember(latest.id) {
+                        val f = FeedbackQueue.readPngFile(context, latest.id)
+                        if (f != null) {
+                            runCatching {
+                                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
+                            }.getOrNull()
+                        } else null
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (latestBmp != null) {
+                            Image(
+                                bitmap = latestBmp,
+                                contentDescription = latest.id,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 104.dp, height = 66.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                latest.note.ifBlank { "(No note — screenshot + telemetry attached)" },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            val fps = latest.runtimeStats?.optInt("fps", 0) ?: 0
+                            val dc = latest.runtimeStats?.optInt("draw_calls", 0) ?: 0
+                            Text(
+                                "${latest.scenePath} • ${fps}fps / ${dc}dc",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            FeedbackQueue.ack(context, latest.id)
+                            val remaining = FeedbackQueue.pendingCount(context)
+                            McpState.update { it.copy(pendingFeedbackCount = remaining) }
+                            refreshMeta()
+                            onShowMessage("Marked ${latest.id} acked")
+                        }) { Text("Mark Acked") }
+                        TextButton(onClick = {
+                            FeedbackQueue.deleteAll(context)
+                            McpState.update { it.copy(pendingFeedbackCount = 0) }
+                            refreshMeta()
+                            onShowMessage("Cleared feedback inbox")
+                        }) { Text("Clear All") }
                     }
                 }
             }
@@ -343,17 +440,18 @@ fun McpControlTab(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("AI Tools (37 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("AI Tools (40 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text("Requests: ${state.requestCount} • Last: ${state.lastRequestSummary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(modifier = Modifier.height(2.dp))
                 listOf(
                     "Guides: get_app_guide, get_ui_map + MCP resources & prompts",
-                    "Files: list, read, write, write_gdscript, delete, move, search, upload_asset",
+                    "Files: list, read, write, write_gdscript, delete, move, search, upload_asset (optimize)",
                     "Projects: list/create/switch/delete_project, get_project_info, reset",
                     "Safety: validate_project, list_snapshots, rollback_snapshot",
                     "Models: inspect_model, preview_model (GLB v2 + OBJ)",
                     "Scene: create_scene, update_level_json, run_scene, stop_scene",
-                    "Runtime (VibeBridge :8766): scene_tree, stats, get/set_node, move_camera, eval",
+                    "Runtime (VibeBridge :8766): scene_tree, stats (tris/VRAM/ms), get/set_node, move_camera, eval",
+                    "Feedback Inbox: get_feedback_queue, get_latest_feedback, ack_feedback",
                     "Logs & Vision: get/clear_terminal_logs, navigate_tab, capture_app_screen, capture_viewport, list_captures"
                 ).forEach { line ->
                     Text("• $line", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)

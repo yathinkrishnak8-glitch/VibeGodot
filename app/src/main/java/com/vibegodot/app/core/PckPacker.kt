@@ -35,7 +35,11 @@ object PckPacker {
         require(sourceDir.isDirectory) { "Project directory does not exist: ${sourceDir.absolutePath}" }
 
         val files = sourceDir.walkTopDown()
-            .filter { it.isFile }
+            .filter { file ->
+                if (!file.isFile) return@filter false
+                val lower = file.name.lowercase()
+                !lower.endsWith(".tmp") && !lower.endsWith(".bak") && !lower.endsWith(".meta")
+            }
             .sortedBy { it.relativeTo(sourceDir).path.replace(File.separatorChar, '/') }
             .toList()
 

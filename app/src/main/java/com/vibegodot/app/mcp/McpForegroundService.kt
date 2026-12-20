@@ -18,6 +18,8 @@ import androidx.core.content.ContextCompat
 import com.vibegodot.app.GodotRunnerActivity
 import com.vibegodot.app.MainActivity
 import com.vibegodot.app.R
+import com.vibegodot.app.core.FeedbackQueue
+import com.vibegodot.app.core.ProjectWorkspace
 import com.vibegodot.app.core.TerminalLogBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +39,7 @@ class McpForegroundService : Service() {
             when (intent?.action) {
                 ACTION_GODOT_EVENT -> {
                     val event = intent.getStringExtra(EXTRA_EVENT_TYPE) ?: return
-                    val scene = intent.getStringExtra(GodotRunnerActivity.EXTRA_SCENE_PATH) ?: "res://main.tscn"
+                    val scene = intent.getStringExtra(GodotRunnerActivity.EXTRA_SCENE_PATH) ?: ProjectWorkspace.resolveMainScene(this@McpForegroundService)
                     when (event) {
                         EVENT_MAIN_LOOP_STARTED -> {
                             McpState.update { it.copy(isGodotRunning = true, activeScene = scene) }
@@ -48,6 +50,20 @@ class McpForegroundService : Service() {
                             McpState.update { it.copy(isGodotRunning = false) }
                             TerminalLogBuffer.append("[Runner] Session ended: $scene")
                             postCompletionNotification("Godot Run Finished", "Finished $scene — tap to view Terminal logs")
+                        }
+                        EVENT_FEEDBACK_CAPTURED -> {
+                            val fbId = intent.getStringExtra(EXTRA_FEEDBACK_ID).orEmpty()
+                            val note = intent.getStringExtra(EXTRA_FEEDBACK_NOTE).orEmpty()
+                            val pending = FeedbackQueue.pendingCount(this@McpForegroundService)
+                            McpState.update {
+                                it.copy(
+                                    pendingFeedbackCount = pending,
+                                    lastFeedbackId = fbId.ifBlank { it.lastFeedbackId }
+                                )
+                            }
+                            val summary = if (note.isNotBlank()) "\"${note.take(60)}\"" else "no note"
+                            TerminalLogBuffer.append("[Feedback] Captured $fbId ($summary) — $pending pending for agent")
+                            postFeedbackNotification(fbId, note)
                         }
                     }
                 }
@@ -71,7 +87,8 @@ class McpForegroundService : Service() {
 
             ACTION_TRIGGER_RUN -> {
                 val scene = intent.getStringExtra(GodotRunnerActivity.EXTRA_SCENE_PATH)
-                    ?: McpState.state.value.activeScene
+                    ?.takeIf { it.isNotBlank() }
+                    ?: ProjectWorkspace.resolveMainScene(this)
                 launchGodotRunner(scene)
                 return START_STICKY
             }
@@ -280,6 +297,29 @@ class McpForegroundService : Service() {
         manager.notify(NOTIFICATION_ID_COMPLETION, notification)
     }
 
+    private fun postFeedbackNotification(fbId: String, note: String) {
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val mcpIntent = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID_FEEDBACK,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_MCP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val body = if (note.isNotBlank()) note.take(90) else "Captured $fbId — ready via get_latest_feedback()"
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID_RUN_EVENTS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Feedback Ready for Agent")
+            .setContentText(body)
+            .setContentIntent(mcpIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        manager.notify(NOTIFICATION_ID_FEEDBACK, notification)
+    }
+
     private fun registerRunnerReceiver() {
         if (isReceiverRegistered) return
         val filter = IntentFilter(ACTION_GODOT_EVENT)
@@ -312,6 +352,7 @@ class McpForegroundService : Service() {
 
         const val NOTIFICATION_ID_ONGOING = 1001
         const val NOTIFICATION_ID_COMPLETION = 1002
+        const val NOTIFICATION_ID_FEEDBACK = 1003
 
         const val ACTION_START_SERVER = "com.vibegodot.app.ACTION_START_SERVER"
         const val ACTION_STOP_SERVER = "com.vibegodot.app.ACTION_STOP_SERVER"
@@ -321,8 +362,11 @@ class McpForegroundService : Service() {
 
         const val EXTRA_WAKELOCK_ENABLED = "extra_wakelock_enabled"
         const val EXTRA_EVENT_TYPE = "extra_event_type"
+        const val EXTRA_FEEDBACK_ID = "extra_feedback_id"
+        const val EXTRA_FEEDBACK_NOTE = "extra_feedback_note"
         const val EVENT_MAIN_LOOP_STARTED = "main_loop_started"
         const val EVENT_RUNNER_STOPPED = "runner_stopped"
+        const val EVENT_FEEDBACK_CAPTURED = "feedback_captured"
 
         fun start(context: Context, wakeLockEnabled: Boolean) {
             val intent = Intent(context, McpForegroundService::class.java).apply {
