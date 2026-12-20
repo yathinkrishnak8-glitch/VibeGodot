@@ -12,8 +12,8 @@ android {
         applicationId = "com.vibegodot.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.6.0"
+        versionCode = 13
+        versionName = "0.7.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -80,6 +80,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Required on Android 15 so libsculta.so is extracted to nativeLibraryDir and executable
+            useLegacyPackaging = true
+        }
         resources {
             excludes += listOf(
                 "/META-INF/{AL2.0,LGPL2.1}",

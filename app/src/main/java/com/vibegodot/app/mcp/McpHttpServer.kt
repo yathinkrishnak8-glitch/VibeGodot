@@ -15,6 +15,7 @@ import com.vibegodot.app.core.TextureOptimizer
 import com.vibegodot.app.viewer.GlbParser
 import com.vibegodot.app.viewer.SculptBrush
 import com.vibegodot.app.viewer.SculptEngine
+import com.vibegodot.app.viewer.ScultaRunner
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.cio.CIO
@@ -57,7 +58,7 @@ class McpHttpServer(
                     val payload = JSONObject()
                         .put("ok", true)
                         .put("server", "vibegodot-mcp")
-                        .put("version", "0.6.0")
+                        .put("version", "0.7.0")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("endpoint", "http://$host:$port/mcp")
                     call.respondText(payload.toString(), ContentType.Application.Json, HttpStatusCode.OK)
@@ -129,7 +130,7 @@ class McpHttpServer(
                         "serverInfo",
                         JSONObject()
                             .put("name", "vibegodot-mcp")
-                            .put("version", "0.6.0")
+                            .put("version", "0.7.0")
                     )
                     .put("instructions", McpGuide.INSTRUCTIONS_TEXT.trim())
 
@@ -167,7 +168,8 @@ class McpHttpServer(
                 "sculpt_batch", "sculpt_undo", "sculpt_redo", "sculpt_info", "sculpt_export",
                 "run_sandbox", "runtime_get_physics", "runtime_set_physics",
                 "runtime_get_skeleton", "runtime_set_bone", "runtime_play_anim",
-                "get_agent_messages", "reply_to_agent_chat" -> callTool(method, params)
+                "get_agent_messages", "reply_to_agent_chat",
+                "sculta_status", "sculta_eval", "sculta_inspect" -> callTool(method, params)
 
                 else -> return rpcError(requestId, -32601, "Unknown method: $method")
             }
@@ -853,6 +855,58 @@ class McpHttpServer(
                     .toString()
             }
 
+            // Pure-Rust hard-surface CAD engine (Forma / Sculta)
+            "sculta_status" -> {
+                textOutput = ScultaRunner.statusJson(context).toString()
+            }
+
+            "sculta_eval" -> {
+                val script = args.optString("script", "").trim()
+                if (script.isBlank()) throw IllegalArgumentException("Missing required argument: script")
+                val rawOut = args.optString("output_path", "sculta_model.glb")
+                val rel = ProjectWorkspace.resolveCategoryPath(args.optString("category", "prop"), rawOut)
+                val targetFile = ProjectWorkspace.resolveSafePath(context, rel)
+                val strict = args.optBoolean("strict", true)
+                val renderPreview = args.optBoolean("render_preview", false)
+                val evalRes = withContext(Dispatchers.IO) {
+                    ScultaRunner.evalScript(context, script, targetFile, strict, renderPreview)
+                }
+                if (evalRes.ok) {
+                    McpState.notifyWorkspaceChanged()
+                    if (args.optBoolean("preview", false)) {
+                        McpState.requestModelPreview("res://$rel")
+                    }
+                    TerminalLogBuffer.append("[Sculta] Built res://$rel (${targetFile.length()} bytes, ${evalRes.durationMs}ms)")
+                } else {
+                    isError = true
+                    TerminalLogBuffer.append("[Sculta] ERROR: ${evalRes.stderr.ifBlank { evalRes.stdout }}")
+                }
+                if (evalRes.renderPngBytes != null) {
+                    extraImage = JSONObject()
+                        .put("type", "image")
+                        .put("data", ScultaRunner.encodePngBase64(evalRes.renderPngBytes))
+                        .put("mimeType", "image/png")
+                }
+                textOutput = JSONObject()
+                    .put("ok", evalRes.ok)
+                    .put("path", "res://$rel")
+                    .put("bytes", if (evalRes.ok) targetFile.length() else 0L)
+                    .put("durationMs", evalRes.durationMs)
+                    .put("exitCode", evalRes.exitCode)
+                    .put("stdout", evalRes.stdout)
+                    .put("stderr", evalRes.stderr)
+                    .toString()
+            }
+
+            "sculta_inspect" -> {
+                val path = args.optString("path", "").trim()
+                if (path.isBlank()) throw IllegalArgumentException("Missing required argument: path")
+                val target = ProjectWorkspace.resolveSafePath(context, path)
+                val res = withContext(Dispatchers.IO) { ScultaRunner.inspectMesh(context, target) }
+                isError = !res.optBoolean("ok", false)
+                textOutput = res.toString()
+            }
+
             "sculpt_batch" -> {
                 val ops = args.optJSONArray("ops")
                     ?: throw IllegalArgumentException("Missing required argument: ops (array of {tool, args})")
@@ -1094,6 +1148,16 @@ class McpHttpServer(
                 .put("text", prop("string", "Short clear status/fix message."))
                 .put("status", prop("string", "applied|info|warning (default applied)."))
                 .put("mark_user_read", prop("boolean", "Mark pending user messages as read (default true).")), listOf("text")))
+            .put(toolDef("sculta_status", "Check if the pure-Rust Forma/Sculta CAD engine (libsculta.so) is bundled and report its version.", JSONObject(), emptyList()))
+            .put(toolDef("sculta_eval", "Run a declarative Sculta-Pipe CAD script (Booleans, cuts, bevels, shells, lofts) and export a watertight GLB v2.", JSONObject()
+                .put("script", prop("string", "Sculta-Pipe source code (e.g. box(4,2,0.4) | cut(cyl(0.5,1)))."))
+                .put("output_path", prop("string", "Filename or res:// path (default sculta_model.glb)."))
+                .put("category", prop("string", "Godot folder category: character|vehicle|prop|env (default prop)."))
+                .put("strict", prop("boolean", "Enforce manifold geometry (default true)."))
+                .put("render_preview", prop("boolean", "Attach zero-GPU 4-view studio PNG render (default false)."))
+                .put("preview", prop("boolean", "Open Tab 3 viewer on exported file (default false).")), listOf("script")))
+            .put(toolDef("sculta_inspect", "Run Sculta geometric feature/manifold inspection on a workspace mesh.", JSONObject()
+                .put("path", prop("string", "Workspace GLB/OBJ/STL path.")), listOf("path")))
     }
 
     private fun prop(type: String, description: String): JSONObject =

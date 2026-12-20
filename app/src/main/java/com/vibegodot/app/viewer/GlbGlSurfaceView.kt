@@ -121,6 +121,7 @@ class ModelGlRenderer(
     private var uModelLoc = 0
     private var uBaseColorLoc = 0
     private var uUseTexLoc = 0
+    private var uUseVertexColorLoc = 0
     private var uModeLoc = 0
     private var uTexLoc = 0
     private var uLineMvpLoc = 0
@@ -129,6 +130,8 @@ class ModelGlRenderer(
     private var posVbo = 0
     private var normVbo = 0
     private var uvVbo = 0
+    private var colorVbo = 0
+    private var hasVertexColors = false
     private var ibo = 0
     private var wireIbo = 0
     private var textureId = 0
@@ -218,6 +221,7 @@ class ModelGlRenderer(
         uModelLoc = GLES30.glGetUniformLocation(meshProgram, "uModel")
         uBaseColorLoc = GLES30.glGetUniformLocation(meshProgram, "uBaseColor")
         uUseTexLoc = GLES30.glGetUniformLocation(meshProgram, "uUseTex")
+        uUseVertexColorLoc = GLES30.glGetUniformLocation(meshProgram, "uUseVertexColor")
         uModeLoc = GLES30.glGetUniformLocation(meshProgram, "uMode")
         uTexLoc = GLES30.glGetUniformLocation(meshProgram, "uTex")
         uLineMvpLoc = GLES30.glGetUniformLocation(lineProgram, "uMvp")
@@ -269,6 +273,7 @@ class ModelGlRenderer(
                 GLES30.glUniformMatrix4fv(uModelLoc, 1, false, modelMatrix, 0)
                 GLES30.glUniform3f(uBaseColorLoc, baseColorR, baseColorG, baseColorB)
                 GLES30.glUniform1i(uUseTexLoc, if (hasTexture && mode != RenderMode.NORMALS) 1 else 0)
+                GLES30.glUniform1i(uUseVertexColorLoc, if (hasVertexColors && !hasTexture && mode != RenderMode.NORMALS) 1 else 0)
                 GLES30.glUniform1i(uModeLoc, if (mode == RenderMode.NORMALS) 1 else 0)
 
                 if (hasTexture && textureId != 0) {
@@ -291,6 +296,14 @@ class ModelGlRenderer(
                     GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, 0, 0)
                 } else {
                     GLES30.glDisableVertexAttribArray(2)
+                }
+
+                if (colorVbo != 0) {
+                    GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, colorVbo)
+                    GLES30.glEnableVertexAttribArray(3)
+                    GLES30.glVertexAttribPointer(3, 3, GLES30.GL_FLOAT, false, 0, 0)
+                } else {
+                    GLES30.glDisableVertexAttribArray(3)
                 }
 
                 GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, ibo)
@@ -329,6 +342,8 @@ class ModelGlRenderer(
         posVbo = createFloatVbo(mesh.vertices)
         normVbo = createFloatVbo(mesh.normals)
         uvVbo = mesh.uvs?.let { createFloatVbo(it) } ?: 0
+        colorVbo = mesh.vertexColors?.let { createFloatVbo(it) } ?: 0
+        hasVertexColors = colorVbo != 0
         ibo = createIntIbo(mesh.triangles)
         triIndexCount = mesh.triangles.size
 
@@ -371,11 +386,11 @@ class ModelGlRenderer(
     }
 
     private fun releaseMeshBuffers() {
-        val bufs = intArrayOf(posVbo, normVbo, uvVbo, ibo, wireIbo).filter { it != 0 }.toIntArray()
+        val bufs = intArrayOf(posVbo, normVbo, uvVbo, colorVbo, ibo, wireIbo).filter { it != 0 }.toIntArray()
         if (bufs.isNotEmpty()) GLES30.glDeleteBuffers(bufs.size, bufs, 0)
         if (textureId != 0) GLES30.glDeleteTextures(1, intArrayOf(textureId), 0)
-        posVbo = 0; normVbo = 0; uvVbo = 0; ibo = 0; wireIbo = 0; textureId = 0
-        hasTexture = false; triIndexCount = 0; wireIndexCount = 0
+        posVbo = 0; normVbo = 0; uvVbo = 0; colorVbo = 0; ibo = 0; wireIbo = 0; textureId = 0
+        hasTexture = false; hasVertexColors = false; triIndexCount = 0; wireIndexCount = 0
     }
 
     private fun createFloatVbo(arr: FloatArray): Int {
@@ -491,13 +506,16 @@ class ModelGlRenderer(
             layout(location = 0) in vec3 aPos;
             layout(location = 1) in vec3 aNormal;
             layout(location = 2) in vec2 aUv;
+            layout(location = 3) in vec3 aColor;
             uniform mat4 uMvp;
             uniform mat4 uModel;
             out vec3 vNormal;
             out vec2 vUv;
+            out vec3 vColor;
             void main() {
                 vNormal = mat3(uModel) * aNormal;
                 vUv = aUv;
+                vColor = aColor;
                 gl_Position = uMvp * vec4(aPos, 1.0);
             }
         """
@@ -507,8 +525,10 @@ class ModelGlRenderer(
             precision mediump float;
             in vec3 vNormal;
             in vec2 vUv;
+            in vec3 vColor;
             uniform vec3 uBaseColor;
             uniform int uUseTex;
+            uniform int uUseVertexColor;
             uniform int uMode;
             uniform sampler2D uTex;
             out vec4 fragColor;
@@ -524,7 +544,7 @@ class ModelGlRenderer(
                 float key = max(dot(n, keyDir), 0.0);
                 float rim = max(dot(n, rimDir), 0.0) * 0.35;
                 float ambient = 0.28;
-                vec3 albedo = (uUseTex == 1) ? texture(uTex, vUv).rgb : uBaseColor;
+                vec3 albedo = (uUseTex == 1) ? texture(uTex, vUv).rgb : ((uUseVertexColor == 1) ? vColor : uBaseColor);
                 fragColor = vec4(albedo * (ambient + key * 0.78 + rim), 1.0);
             }
         """

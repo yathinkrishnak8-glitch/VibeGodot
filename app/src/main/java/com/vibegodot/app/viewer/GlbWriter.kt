@@ -110,6 +110,7 @@ object GlbWriter {
             val remap = HashMap<Int, Int>(min(vTotal, globalIndices.size))
             val localPosList = ArrayList<Float>(globalIndices.size)
             val localNormList = ArrayList<Float>(globalIndices.size)
+            val localUvList = ArrayList<Float>((globalIndices.size / 3) * 2)
             val localIdx = IntArray(globalIndices.size)
 
             var minX = Float.POSITIVE_INFINITY
@@ -140,6 +141,20 @@ object GlbWriter {
                     localNormList.add(nx)
                     localNormList.add(ny)
                     localNormList.add(nz)
+                    // Triplanar box UV projection so exported GLBs accept PBR textures in Godot
+                    val anx = kotlin.math.abs(nx)
+                    val any = kotlin.math.abs(ny)
+                    val anz = kotlin.math.abs(nz)
+                    if (any >= anx && any >= anz) {
+                        localUvList.add(px * 0.5f + 0.5f)
+                        localUvList.add(pz * 0.5f + 0.5f)
+                    } else if (anx >= anz) {
+                        localUvList.add(pz * 0.5f + 0.5f)
+                        localUvList.add(py * 0.5f + 0.5f)
+                    } else {
+                        localUvList.add(px * 0.5f + 0.5f)
+                        localUvList.add(py * 0.5f + 0.5f)
+                    }
                     newIdx
                 }
                 localIdx[k] = mapped
@@ -148,6 +163,7 @@ object GlbWriter {
             val localVertCount = localPosList.size / 3
             val posArr = FloatArray(localPosList.size) { localPosList[it] }
             val normArr = FloatArray(localNormList.size) { localNormList[it] }
+            val uvArr = FloatArray(localUvList.size) { localUvList[it] }
 
             val (posBv, _) = writeFloatBufferView(posArr)
             val posAccIdx = accessors.length()
@@ -171,6 +187,16 @@ object GlbWriter {
                     .put("type", "VEC3")
             )
 
+            val (uvBv, _) = writeFloatBufferView(uvArr)
+            val uvAccIdx = accessors.length()
+            accessors.put(
+                JSONObject()
+                    .put("bufferView", uvBv)
+                    .put("componentType", COMPONENT_FLOAT)
+                    .put("count", localVertCount)
+                    .put("type", "VEC2")
+            )
+
             val useUInt32 = localVertCount > 65535
             val (idxBv, idxCount) = writeIndexBufferView(localIdx, useUInt32)
             val idxAccIdx = accessors.length()
@@ -189,6 +215,7 @@ object GlbWriter {
                         JSONObject()
                             .put("POSITION", posAccIdx)
                             .put("NORMAL", normAccIdx)
+                            .put("TEXCOORD_0", uvAccIdx)
                     )
                     .put("indices", idxAccIdx)
                     .put("material", matIdx)

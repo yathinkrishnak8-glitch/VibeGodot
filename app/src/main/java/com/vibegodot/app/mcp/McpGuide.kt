@@ -22,7 +22,7 @@ Key rules:
 - Every run_scene() packs the active project into a Godot 4.3 PCK v2 (incremental cache) and launches :godot_runner via --main-pack. Run buttons automatically honor `run/main_scene` from `project.godot`.
 - When the user clicks the in-run **CAP** overlay pill inside :godot_runner, it saves a clean PixelCopy frame + note + camera + stats to the feedback queue. Check `get_feedback_queue()` / `get_latest_feedback()` and call `ack_feedback(id)` once addressed.
 - For large textures, pass `optimize=true, max_size=512` to `upload_asset` to shrink PCK size and startup decode time.
-- **Native 3D Sculpting**: Build detailed multi-material GLB v2 or OBJ props offline with `sculpt_create`, `sculpt_add_part` (supports `sphere`, `icosphere`, `box`, `cylinder`, `cone`, `torus`, `capsule`, `plane`, `lathe`, `tube`), `sculpt_brush` (`inflate|deflate|push|grab|smooth|flatten|pinch|crease|clay` with XYZ symmetry), `sculpt_op` (`subdivide|noise_displace|smooth_all|auto_ground|scale|rotate|translate|set_material`), `sculpt_batch` (compose an entire model in one call!), and `sculpt_export` -> `res://assets/models/<category>/<name>.glb`.
+- **Hard-Surface CAD (`Forma` / `Sculta` Rust)**: Call `sculta_status()` first. When available, prefer `sculta_eval(script, category?, output_path?, render_preview?)` for **cars, buildings, archways, weapons, gears, Boolean cuts/bevels/shells** (3–10× fewer tokens, watertight manifold GLB v2!). Use `sculpt_*` for organic rocks/trees/creatures and touch sculpting.
 - **Sandbox Test Lab & Live Physics**: Launch isolated testing with `run_sandbox(mode="character|vehicle|prop", asset_path?)`. Tune ANY physics value live via `runtime_set_physics(params, save_preset?)` (world `gravity`, `time_scale` slow-mo, `character`, `vehicle`, switchable `active_engine`, and AI-editable `custom_sliders` that auto-appear in the user's in-run **LAB -> PHYS** sidebar!).
 - **Skeleton / Bone / Animation Control**: Inspect and edit any loaded GLB rig live via `runtime_get_skeleton()`, `runtime_set_bone(bone, position?, rotation_deg?, scale?)`, and `runtime_play_anim(animation, action?, speed?, seek?)`.
 - **2-Way In-Run Sidebar Chat**: Read user requests sent from the collapsible **LAB -> CHAT** drawer with `get_agent_messages()` and answer directly back inside the runner UI with `reply_to_agent_chat(text, status)`.
@@ -128,7 +128,7 @@ Run a full diagnostic pass on the active VibeGodot project:
         val state = McpState.state.value
         val tabs = JSONArray()
             .put(JSONObject().put("index", 0).put("id", "mcp").put("title", "MCP Control")
-                .put("features", JSONArray(listOf("Server toggle (:8765)", "WakeLock switch", "Copy endpoint", "Multi-project switcher/create/import/export zip", "Reset starter (with confirm dialog)", "Feedback Inbox card (unread badge + copy prompt)", "Recent viewport capture strip", "57 MCP tools summary"))))
+                .put("features", JSONArray(listOf("Server toggle (:8765)", "WakeLock switch", "Copy endpoint", "Multi-project switcher/create/import/export zip", "Reset starter (with confirm dialog)", "Feedback Inbox card (unread badge + copy prompt)", "Recent viewport capture strip", "60 MCP tools summary"))))
             .put(JSONObject().put("index", 1).put("id", "editor").put("title", "Script Editor")
                 .put("features", JSONArray(listOf("Dynamic editable file chips", "Validate button + banner", "Undo last snapshot button", "Refresh", "Monospace editor with line count", "Reload / Save / Run"))))
             .put(JSONObject().put("index", 2).put("id", "viewer").put("title", "Model Viewer")
@@ -220,6 +220,10 @@ Use `sculpt_batch` to build an entire detailed, multi-material `.glb` prop in **
   - `tube`: `pts: [[x,y,z], ...]`, `radii: [r0, r1, ...]` (great for dragon coils, branches, horns, handles, cables)
 - **PBR Materials per part**: `material_name`, `color` (`#hex`), `metallic`, `roughness`, `emissive`, `emissive_strength`, `alpha`, `double_sided`.
 - **Organic sculpting**: `sculpt_brush` (`inflate|deflate|push|grab|smooth|flatten|pinch|crease|clay`, `symmetry_x/y/z`) and `sculpt_op` (`subdivide`, `noise_displace`, `smooth_all`, `auto_ground`, `center`, `scale`, `rotate`, `translate`, `set_material`).
+- **Starter templates**: `rock`, `pillar`, `lantern`, `cauldron`, `tree_trunk` (plus `sphere`, `icosphere`, `box`, `cylinder`, `cone`, `torus`, `capsule`, `plane`, `lathe`, `tube`).
+- **When to use `sculta_*` vs `sculpt_*`**:
+  - Use **`sculta_eval`** (pure-Rust B-rep CAD) for hard-surface **vehicles, buildings, windows, archways, weapons, mechanical parts** with real Boolean cuts/bevels/shells (`box(4,2,0.4) | cut(cyl(0.5,1))`).
+  - Use **`sculpt_batch` / `sculpt_*`** for organic **rocks, boulders, tree trunks, terrain props, creatures**, and live touch sculpting.
 - **Limits**: Safe mobile cap of `60,000` triangles (`sculpt_info` reports current verts/tris/bounds/materials).
 - **Export**: `sculpt_export(path="res://assets/my_prop.glb", preview=true)` writes a compact, multi-material GLB v2 straight into the project and refreshes Tab 3!
 """.trimIndent()

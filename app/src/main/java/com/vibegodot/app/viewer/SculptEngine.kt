@@ -572,6 +572,27 @@ object SculptEngine {
         }
         val b = bounds()
         val primaryColor = materials.firstOrNull()?.baseColorHex ?: "#9EB3C2"
+        val vCount = vertices.size / 3
+        val vColors = if (materials.size > 1 && triangles.isNotEmpty()) {
+            val cols = FloatArray(vCount * 3)
+            val seen = BooleanArray(vCount)
+            val triCount = triangles.size / 3
+            val matRgb = materials.map { GlbWriter.parseHexRgb(it.baseColorHex) }
+            for (t in 0 until triCount) {
+                val mIdx = (if (t < triMaterials.size) triMaterials[t] else 0).coerceIn(0, matRgb.lastIndex)
+                val (r, g, bl) = matRgb[mIdx]
+                for (k in 0..2) {
+                    val vi = triangles[t * 3 + k]
+                    if (vi in 0 until vCount && !seen[vi]) {
+                        seen[vi] = true
+                        cols[vi * 3] = r.toFloat()
+                        cols[vi * 3 + 1] = g.toFloat()
+                        cols[vi * 3 + 2] = bl.toFloat()
+                    }
+                }
+            }
+            cols
+        } else null
         val meta = ModelMetadata(
             format = "Sculpt",
             fileSizeBytes = 0L,
@@ -593,7 +614,8 @@ object SculptEngine {
             triangles = triangles.copyOf(),
             baseColorArgb = GlbWriter.parseHexArgbLong(primaryColor),
             baseColorTextureBytes = null,
-            metadata = meta
+            metadata = meta,
+            vertexColors = vColors
         )
     }
 
@@ -639,7 +661,13 @@ object SculptEngine {
     private fun pushUndo() {
         if (vertices.isEmpty()) return
         undoStack.addLast(captureSnapshot())
-        while (undoStack.size > MAX_UNDO) undoStack.removeFirst()
+        val triCount = triangles.size / 3
+        val dynamicCap = when {
+            triCount >= 30_000 -> 5
+            triCount >= 15_000 -> 10
+            else -> MAX_UNDO
+        }
+        while (undoStack.size > dynamicCap) undoStack.removeFirst()
         redoStack.clear()
     }
 
@@ -830,7 +858,60 @@ object SculptEngine {
                     buildTube(pts, radii.ifEmpty { listOf(radius) }, seg.coerceIn(4, 32))
                 }
             }
-            else -> throw IllegalArgumentException("Unknown primitive '$type' (supported: sphere, icosphere, box, cylinder, cone, torus, capsule, plane, lathe, tube)")
+            // Starter silhouette templates for instant detailed modeling
+            "rock" -> {
+                val ico = buildIcosphere(radius * 1.15f, 3)
+                val v = ico.vertices.copyOf()
+                var i = 0
+                while (i + 2 < v.size) {
+                    val n = fbm3D(v[i] * 2.2f + 1.3f, v[i + 1] * 2.6f + 0.7f, v[i + 2] * 2.2f + 3.1f, 4)
+                    val s = 1f + n * 0.34f
+                    v[i] *= s * 1.15f
+                    v[i + 1] *= s * 0.72f
+                    v[i + 2] *= s
+                    i += 3
+                }
+                RawMesh(v, ico.triangles)
+            }
+            "pillar" -> buildLathe(
+                listOf(
+                    0f to -1.2f, 0.42f to -1.2f, 0.42f to -1.05f, 0.32f to -0.95f,
+                    0.26f to -0.82f, 0.24f to 0.78f, 0.32f to 0.92f, 0.44f to 1.05f,
+                    0.44f to 1.2f, 0f to 1.2f
+                ),
+                seg.coerceIn(12, 48),
+                false
+            )
+            "lantern" -> buildLathe(
+                listOf(
+                    0f to -0.9f, 0.34f to -0.9f, 0.28f to -0.78f, 0.12f to -0.68f,
+                    0.12f to -0.22f, 0.28f to -0.15f, 0.30f to 0.22f, 0.48f to 0.30f,
+                    0.34f to 0.44f, 0.16f to 0.60f, 0.08f to 0.76f, 0f to 0.84f
+                ),
+                seg.coerceIn(8, 32),
+                false
+            )
+            "cauldron" -> buildLathe(
+                listOf(
+                    0f to -0.45f, 0.32f to -0.42f, 0.56f to -0.18f, 0.58f to 0.12f,
+                    0.44f to 0.32f, 0.50f to 0.42f, 0.40f to 0.44f, 0.36f to 0.26f,
+                    0.44f to -0.12f, 0f to -0.32f
+                ),
+                seg.coerceIn(12, 48),
+                false
+            )
+            "tree_trunk" -> buildTube(
+                listOf(
+                    floatArrayOf(0f, 0f, 0f),
+                    floatArrayOf(0.08f, 0.6f, -0.05f),
+                    floatArrayOf(-0.12f, 1.3f, 0.10f),
+                    floatArrayOf(0.05f, 2.0f, 0.18f),
+                    floatArrayOf(0.22f, 2.5f, 0.10f)
+                ),
+                listOf(0.32f, 0.22f, 0.17f, 0.12f, 0.07f),
+                seg.coerceIn(8, 24)
+            )
+            else -> throw IllegalArgumentException("Unknown primitive '$type' (supported: sphere, icosphere, box, cylinder, cone, torus, capsule, plane, lathe, tube, rock, pillar, lantern, cauldron, tree_trunk)")
         }
     }
 

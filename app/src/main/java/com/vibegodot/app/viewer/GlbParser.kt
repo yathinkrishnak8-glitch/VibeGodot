@@ -57,7 +57,8 @@ class GlbMeshData(
     val triangles: IntArray,          // packed i0, i1, i2
     val baseColorArgb: Long = 0xFF57C8E6L,
     val baseColorTextureBytes: ByteArray? = null,
-    val metadata: ModelMetadata
+    val metadata: ModelMetadata,
+    val vertexColors: FloatArray? = null // optional packed r, g, b (0..1, same vertex count)
 ) {
     val vertexCount: Int get() = vertices.size / 3
     val triangleCount: Int get() = triangles.size / 3

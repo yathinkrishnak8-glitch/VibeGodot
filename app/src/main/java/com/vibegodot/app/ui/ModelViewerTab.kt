@@ -42,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -70,6 +71,7 @@ import com.vibegodot.app.viewer.GlbParser
 import com.vibegodot.app.viewer.GlbPreviewPane
 import com.vibegodot.app.viewer.SculptBrush
 import com.vibegodot.app.viewer.SculptEngine
+import com.vibegodot.app.viewer.ScultaRunner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,6 +115,14 @@ fun ModelViewerTab(
     var sculptMesh by remember { mutableStateOf<GlbMeshData>(SculptEngine.toGlbMeshData()) }
     var sculptStatus by remember { mutableStateOf("") }
     var showLabDialog by remember { mutableStateOf(false) }
+    var scultaScript by rememberSaveable {
+        mutableStateOf(
+            "flange = box(4, 2, 0.4)\n  | mat(\"steel\", color=(0.55, 0.68, 0.85), metallic=0.85, roughness=0.28)\n  | cut(cyl(0.5, 1))"
+        )
+    }
+    var scultaOutName by rememberSaveable { mutableStateOf("sculta_prop.glb") }
+    var scultaRunning by remember { mutableStateOf(false) }
+    var scultaStatusText by remember { mutableStateOf("") }
 
     fun launchInSandbox(labMode: String) {
         showLabDialog = false
@@ -285,6 +295,14 @@ fun ModelViewerTab(
                     sculptMesh = SculptEngine.toGlbMeshData()
                 },
                 label = { Text("Sculpt") }
+            )
+            FilterChip(
+                selected = mode == "sculta",
+                onClick = {
+                    mode = "sculta"
+                    scultaStatusText = if (ScultaRunner.isAvailable(context)) "Rust CAD ready" else "libsculta.so not bundled"
+                },
+                label = { Text("Sculta") }
             )
             FilterChip(
                 selected = mode == "sculptgl",
@@ -558,6 +576,73 @@ fun ModelViewerTab(
                     color = Color(0xFF7CE0C3),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                 )
+            }
+        } else if (mode == "sculta") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Sculta-Pipe CAD (Pure-Rust Booleans → GLB v2) • $scultaStatusText",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (ScultaRunner.isAvailable(context)) Color(0xFF7CE0C3) else Color(0xFFFFB74D)
+                )
+                OutlinedTextField(
+                    value = scultaOutName,
+                    onValueChange = { scultaOutName = it },
+                    label = { Text("Output filename (assets/models/props/)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = scultaScript,
+                    onValueChange = { scultaScript = it },
+                    label = { Text("Paste Sculta-Pipe script") },
+                    minLines = 8,
+                    maxLines = 16,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        enabled = !scultaRunning && scultaScript.isNotBlank(),
+                        onClick = {
+                            scultaRunning = true
+                            scultaStatusText = "Building..."
+                            scope.launch {
+                                val rel = ProjectWorkspace.resolveCategoryPath("prop", scultaOutName.ifBlank { "sculta_prop.glb" })
+                                val target = ProjectWorkspace.resolveSafePath(context, rel)
+                                val evalRes = withContext(Dispatchers.IO) {
+                                    ScultaRunner.evalScript(context, scultaScript, target, strict = true, renderPreview = false)
+                                }
+                                scultaRunning = false
+                                if (evalRes.ok) {
+                                    McpState.notifyWorkspaceChanged()
+                                    refreshModelList()
+                                    selectedModel = rel
+                                    mode = "local"
+                                    scultaStatusText = "Built ${target.length() / 1024} KB in ${evalRes.durationMs}ms"
+                                    TerminalLogBuffer.append("[Sculta] Built res://$rel (${target.length()} bytes, ${evalRes.durationMs}ms)")
+                                    onShowMessage("Built res://$rel")
+                                } else {
+                                    val err = evalRes.stderr.ifBlank { evalRes.stdout.ifBlank { "Exit ${evalRes.exitCode}" } }
+                                    scultaStatusText = "Error: $err"
+                                    TerminalLogBuffer.append("[Sculta] ERROR: $err")
+                                    onShowMessage("Sculta error — check Terminal")
+                                }
+                            }
+                        }
+                    ) { Text(if (scultaRunning) "Building..." else "Build GLB") }
+                    OutlinedButton(onClick = { showLabDialog = true }) { Text("Test in Lab") }
+                }
             }
         } else {
             if (loadProgress in 1..99) {

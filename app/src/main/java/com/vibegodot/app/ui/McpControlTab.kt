@@ -440,7 +440,7 @@ fun McpControlTab(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("AI Tools (57 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("AI Tools (60 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text("Requests: ${state.requestCount} • Last: ${state.lastRequestSummary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(modifier = Modifier.height(2.dp))
                 listOf(
@@ -449,7 +449,8 @@ fun McpControlTab(
                     "Projects: list/create/switch/delete_project, get_project_info, reset",
                     "Safety: validate_project, list_snapshots, rollback_snapshot",
                     "Models: inspect_model, preview_model (GLB v2 + OBJ)",
-                    "Sculpt (Offline GLB v2): sculpt_create, add_part, brush, op, batch, undo/redo, info, export",
+                    "Sculpt (Offline GLB v2): sculpt_create (incl. rock/pillar/lantern/cauldron), add_part, brush, op, batch, undo/redo, info, export",
+                    "Sculta CAD (Rust Booleans): sculta_status, sculta_eval (pipe script -> GLB + 4-view PNG), sculta_inspect",
                     "Sandbox & Physics: run_sandbox (char/vehicle/prop), runtime_get/set_physics, switchable engines + custom sliders",
                     "Rigging & Anim: runtime_get_skeleton, runtime_set_bone, runtime_play_anim",
                     "2-Way Sidebar Chat: get_agent_messages, reply_to_agent_chat",

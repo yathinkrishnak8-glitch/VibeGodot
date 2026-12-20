@@ -36,6 +36,33 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
+      - name: Build Sculta (pure-Rust arm64-v8a CAD engine)
+        continue-on-error: true
+        run: |
+          set -e
+          rustup target add aarch64-linux-android
+          NDK_ROOT=$(ls -d "${ANDROID_HOME}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_ROOT" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+            NDK_ROOT="${ANDROID_HOME}/ndk/27.2.12479018"
+          fi
+          TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          SCULTA_DIR="$RUNNER_TEMP/sculta"
+          git clone https://github.com/wrong-nebula/sculta.git "$SCULTA_DIR"
+          git -C "$SCULTA_DIR" checkout bdf85539a2b458ba50e2acd92ec8a15d3bbc048b
+          cargo build --manifest-path "$SCULTA_DIR/Cargo.toml" --release -p sculta-cli --target aarch64-linux-android
+          BIN="$SCULTA_DIR/target/aarch64-linux-android/release/sculta"
+          if [ -f "$BIN" ]; then
+            "$TOOLCHAIN/llvm-strip" "$BIN" || true
+            mkdir -p app/src/main/jniLibs/arm64-v8a
+            cp "$BIN" app/src/main/jniLibs/arm64-v8a/libsculta.so
+            chmod 755 app/src/main/jniLibs/arm64-v8a/libsculta.so
+            ls -lh app/src/main/jniLibs/arm64-v8a/libsculta.so
+          fi
+
       - name: Decode optional persistent signing keystore
         env:
           KS_B64: ${{ secrets.VIBEGODOT_KEYSTORE_BASE64 }}
