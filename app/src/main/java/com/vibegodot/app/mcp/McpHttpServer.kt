@@ -54,7 +54,7 @@ class McpHttpServer(
                     val payload = JSONObject()
                         .put("ok", true)
                         .put("server", "vibegodot-mcp")
-                        .put("version", "0.4.0")
+                        .put("version", "0.4.1")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("endpoint", "http://$host:$port/mcp")
                     call.respondText(payload.toString(), ContentType.Application.Json, HttpStatusCode.OK)
@@ -126,7 +126,7 @@ class McpHttpServer(
                         "serverInfo",
                         JSONObject()
                             .put("name", "vibegodot-mcp")
-                            .put("version", "0.4.0")
+                            .put("version", "0.4.1")
                     )
                     .put("instructions", McpGuide.INSTRUCTIONS_TEXT.trim())
 
@@ -329,7 +329,7 @@ class McpHttpServer(
                     val dataFiles = ProjectWorkspace.listRelativeFilesByExtension(context, setOf("json", "tres"))
                     JSONObject()
                         .put("ok", true)
-                        .put("version", "0.4.0")
+                        .put("version", "0.4.1")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("workspacePath", ProjectWorkspace.projectDir(context).absolutePath)
                         .put("mainScene", ProjectWorkspace.resolveMainScene(context))

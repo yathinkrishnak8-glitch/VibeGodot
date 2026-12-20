@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -27,6 +28,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.vibegodot.app.core.FeedbackQueue
 import com.vibegodot.app.core.ProjectManager
 import com.vibegodot.app.core.ProjectWorkspace
@@ -46,9 +49,11 @@ import kotlin.math.abs
  * Runs inside isolated process `:godot_runner` so Godot native lifecycles, restarts,
  * and crashes never disrupt the VibeGodot MCP foreground service or Compose UI.
  *
- * Includes a compact draggable native Android overlay HUD (Capture feedback + live FPS toggle
- * + collapse nub). Because PixelCopy reads directly from Godot's SurfaceView, the overlay
- * never appears inside captured screenshots.
+ * Hosts an inset-safe, draggable overlay pill via `window.addContentView(...)` with:
+ * - Always-visible `CAP` button (clean PixelCopy frame + VibeBridge v2 stats/camera/tree + note dialog)
+ * - Toggleable `FPS` telemetry readout (FPS, draw calls, primitives, VRAM, frame ms, cam pos)
+ * - Drag handle (`⋮⋮`) separated cleanly from button clicks so buttons never accidentally collapse/hide
+ * - Safe clamping on rotation / configuration changes so the pill can never drift off-screen
  */
 class GodotRunnerActivity : GodotActivity() {
 
@@ -58,32 +63,39 @@ class GodotRunnerActivity : GodotActivity() {
 
     private var overlayContainer: LinearLayout? = null
     private var statsLabel: TextView? = null
-    private var expandedRow: LinearLayout? = null
-    private var collapseBtn: TextView? = null
-    private var hudExpanded = false
+    private var fpsBtn: TextView? = null
     private var hudStatsEnabled = false
     private var hudDestroyed = false
+    private var safeTopPx = 0
+    private var safeLeftPx = 0
+    private var safeRightPx = 0
+    private var safeBottomPx = 0
 
     private val statsPoller = object : Runnable {
         override fun run() {
             if (hudDestroyed || !hudStatsEnabled) return
             Thread {
-                val stats = queryVibeBridgeStats()
+                val stats = queryVibeBridge(JSONObject().put("cmd", "stats"))
                 if (!hudDestroyed && hudStatsEnabled) {
                     mainHandler.post {
                         val tv = statsLabel ?: return@post
                         if (stats != null && stats.optBoolean("ok", false)) {
                             val fps = stats.optInt("fps", 0)
                             val dc = stats.optInt("draw_calls", 0)
-                            val tris = stats.optInt("primitives", 0)
+                            val prims = stats.optInt("primitives", 0)
+                            val pMs = stats.optDouble("frame_process_ms", 0.0)
                             val vram = stats.optDouble("video_mem_mb", 0.0)
-                            val trisLabel = if (tris >= 1000) "${"%.1f".format(tris / 1000.0)}k" else "$tris"
-                            tv.text = "${fps}fps • ${dc}dc • ${trisLabel}p • ${"%.1f".format(vram)}MB"
+                            val primLabel = if (prims >= 1000) "${"%.1f".format(prims / 1000.0)}k" else "$prims"
+                            val cam = stats.optJSONObject("camera")?.optJSONArray("position")
+                            val camStr = if (cam != null && cam.length() >= 3) {
+                                "cam(${"%.1f".format(cam.optDouble(0))},${"%.1f".format(cam.optDouble(1))},${"%.1f".format(cam.optDouble(2))})"
+                            } else "cam(n/a)"
+                            tv.text = "${fps}fps • ${dc}dc • ${primLabel}p • ${"%.1f".format(pMs)}ms • ${"%.1f".format(vram)}MB\n$camStr • $scenePath"
                         } else {
-                            tv.text = "HUD: waiting..."
+                            tv.text = "Telemetry: waiting for VibeBridge..."
                         }
                     }
-                    mainHandler.postDelayed(this, 1000L)
+                    mainHandler.postDelayed(this, 900L)
                 }
             }.start()
         }
@@ -104,8 +116,30 @@ class GodotRunnerActivity : GodotActivity() {
             ?: ProjectWorkspace.resolveMainScene(this)
         super.onCreate(savedInstanceState)
         registerCaptureReceiver()
-        mainHandler.postDelayed({ attachOverlayHud() }, 350L)
+        // Attach using addContentView so it sits reliably above GodotFragment & survives insets
+        mainHandler.post { attachOverlayHud() }
         Log.i(TAG, "GodotRunnerActivity created in :godot_runner for scene=$scenePath")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        mainHandler.post {
+            if (overlayContainer == null) {
+                attachOverlayHud()
+            } else {
+                overlayContainer?.visibility = View.VISIBLE
+                overlayContainer?.bringToFront()
+                clampOverlayIntoSafeBounds()
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        mainHandler.postDelayed({
+            overlayContainer?.bringToFront()
+            clampOverlayIntoSafeBounds()
+        }, 120L)
     }
 
     override fun getCommandLine(): List<String> {
@@ -125,8 +159,11 @@ class GodotRunnerActivity : GodotActivity() {
         super.onGodotMainLoopStarted()
         Log.i(TAG, "onGodotMainLoopStarted for $scenePath")
         notifyService(McpForegroundService.EVENT_MAIN_LOOP_STARTED)
+        mainHandler.post {
+            overlayContainer?.bringToFront()
+            clampOverlayIntoSafeBounds()
+        }
         if (ProjectWorkspace.captureRequestFile(this).exists()) {
-            // Wait long enough for the first real scene frame instead of the splash screen
             mainHandler.postDelayed({ captureCurrentViewport(userFeedback = false) }, 1200L)
         }
     }
@@ -152,17 +189,23 @@ class GodotRunnerActivity : GodotActivity() {
 
     private fun attachOverlayHud() {
         if (overlayContainer != null || isFinishing || isDestroyed) return
-        val decor = window?.decorView as? ViewGroup ?: return
+        val contentRoot = findViewById<ViewGroup>(android.R.id.content) ?: return
+
+        safeTopPx = dp(12)
+        safeLeftPx = dp(10)
+        safeRightPx = dp(10)
+        safeBottomPx = dp(10)
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            alpha = 0.84f
+            alpha = 0.90f
+            elevation = dp(24).toFloat()
             background = GradientDrawable().apply {
-                setColor(Color.argb(200, 15, 19, 28))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.argb(120, 96, 165, 250))
+                setColor(Color.argb(220, 13, 18, 28))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.argb(170, 56, 189, 248))
             }
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(6), dp(5), dp(6), dp(5))
         }
 
         val bar = LinearLayout(this).apply {
@@ -170,115 +213,154 @@ class GodotRunnerActivity : GodotActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        val captureBtn = makePillButton("CAP", Color.rgb(56, 189, 248)).apply {
-            contentDescription = "Capture frame for AI feedback"
+        val dragHandle = TextView(this).apply {
+            text = "⋮⋮"
+            setTextColor(Color.rgb(148, 163, 184))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            contentDescription = "Drag overlay"
+        }
+
+        // Always-visible primary Capture & Send button
+        val captureBtn = TextView(this).apply {
+            text = "CAPTURE"
+            setTextColor(Color.rgb(10, 16, 24))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(56, 189, 248))
+                cornerRadius = dp(11).toFloat()
+            }
+            contentDescription = "Capture frame and send to AI agent"
+            isClickable = true
+            isFocusable = true
             setOnClickListener { captureCurrentViewport(userFeedback = true) }
         }
 
-        val fpsBtn = makePillButton("FPS", Color.rgb(148, 163, 184)).apply {
-            contentDescription = "Toggle live FPS HUD"
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(6), 1)
+        }
+
+        val statsBtn = TextView(this).apply {
+            text = "INFO"
+            setTextColor(Color.rgb(203, 213, 225))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(dp(9), dp(6), dp(9), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(180, 30, 41, 59))
+                cornerRadius = dp(11).toFloat()
+            }
+            contentDescription = "Toggle live FPS, draw call, triangle, VRAM and camera telemetry"
+            isClickable = true
+            isFocusable = true
             setOnClickListener {
                 hudStatsEnabled = !hudStatsEnabled
-                setTextColor(if (hudStatsEnabled) Color.rgb(74, 222, 128) else Color.rgb(148, 163, 184))
+                setTextColor(if (hudStatsEnabled) Color.rgb(74, 222, 128) else Color.rgb(203, 213, 225))
                 statsLabel?.visibility = if (hudStatsEnabled) View.VISIBLE else View.GONE
                 mainHandler.removeCallbacks(statsPoller)
                 if (hudStatsEnabled) {
-                    statsLabel?.text = "HUD: loading..."
+                    statsLabel?.text = "Telemetry: loading..."
                     mainHandler.post(statsPoller)
                 }
+                mainHandler.post { clampOverlayIntoSafeBounds() }
             }
         }
+        fpsBtn = statsBtn
 
-        val toggleBtn = makePillButton("–", Color.rgb(203, 213, 225)).apply {
-            contentDescription = "Collapse or expand overlay"
-            setOnClickListener {
-                hudExpanded = !hudExpanded
-                expandedRow?.visibility = if (hudExpanded) View.VISIBLE else View.GONE
-                if (!hudExpanded) {
-                    statsLabel?.visibility = View.GONE
-                } else if (hudStatsEnabled) {
-                    statsLabel?.visibility = View.VISIBLE
-                }
-                text = if (hudExpanded) "–" else "+"
-            }
-        }
-
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(captureBtn)
-            addView(fpsBtn)
-        }
-        expandedRow = row
-        hudExpanded = true
-
-        bar.addView(row)
-        bar.addView(toggleBtn)
+        bar.addView(dragHandle)
+        bar.addView(captureBtn)
+        bar.addView(spacer)
+        bar.addView(statsBtn)
 
         val label = TextView(this).apply {
             visibility = View.GONE
             setTextColor(Color.rgb(226, 232, 240))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             typeface = Typeface.MONOSPACE
-            setPadding(dp(4), dp(2), dp(4), dp(2))
+            setPadding(dp(6), dp(5), dp(6), dp(2))
         }
         statsLabel = label
 
         container.addView(bar)
         container.addView(label)
 
-        // Make the pill draggable anywhere on screen without hijacking quick taps
+        // Dedicated drag listener ONLY on the ⋮⋮ handle so button taps never misfire
         var downRawX = 0f
         var downRawY = 0f
         var startX = 0f
         var startY = 0f
-        var dragging = false
-        val dragListener = View.OnTouchListener { _, event ->
+        dragHandle.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
                     startX = container.x
                     startY = container.y
-                    dragging = false
-                    false
+                    true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (dragging || abs(dx) > dp(10) || abs(dy) > dp(10)) {
-                        dragging = true
-                        container.x = (startX + dx).coerceIn(0f, (decor.width - container.width).coerceAtLeast(0).toFloat())
-                        container.y = (startY + dy).coerceIn(0f, (decor.height - container.height).coerceAtLeast(0).toFloat())
-                        true
-                    } else false
+                    if (abs(dx) > dp(2) || abs(dy) > dp(2)) {
+                        container.x = startX + dx
+                        container.y = startY + dy
+                        clampOverlayIntoSafeBounds()
+                    }
+                    true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    clampOverlayIntoSafeBounds()
+                    true
+                }
                 else -> false
             }
         }
-        container.setOnTouchListener(dragListener)
 
         val lp = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.END
         ).apply {
-            topMargin = dp(18)
-            marginEnd = dp(14)
+            topMargin = safeTopPx + dp(6)
+            marginEnd = safeRightPx + dp(6)
         }
-        decor.addView(container, lp)
+
+        window.addContentView(container, lp)
+        container.bringToFront()
         overlayContainer = container
+
+        ViewCompat.setOnApplyWindowInsetsListener(contentRoot) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            safeTopPx = bars.top + dp(8)
+            safeLeftPx = bars.left + dp(8)
+            safeRightPx = bars.right + dp(8)
+            safeBottomPx = bars.bottom + dp(8)
+            val params = container.layoutParams as? FrameLayout.LayoutParams
+            if (params != null && container.translationX == 0f && container.translationY == 0f) {
+                params.topMargin = safeTopPx
+                params.marginEnd = safeRightPx
+                container.layoutParams = params
+            }
+            clampOverlayIntoSafeBounds()
+            insets
+        }
+        ViewCompat.requestApplyInsets(contentRoot)
+        Log.i(TAG, "Overlay HUD attached via addContentView (CAPTURE + INFO)")
     }
 
-    private fun makePillButton(label: String, textColor: Int): TextView = TextView(this).apply {
-        text = label
-        setTextColor(textColor)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        setPadding(dp(10), dp(4), dp(10), dp(4))
-        isClickable = true
-        isFocusable = true
+    private fun clampOverlayIntoSafeBounds() {
+        val c = overlayContainer ?: return
+        val parent = c.parent as? View ?: return
+        if (parent.width <= 0 || parent.height <= 0 || c.width <= 0 || c.height <= 0) return
+        val minX = safeLeftPx.toFloat()
+        val minY = safeTopPx.toFloat()
+        val maxX = (parent.width - c.width - safeRightPx).toFloat().coerceAtLeast(minX)
+        val maxY = (parent.height - c.height - safeBottomPx).toFloat().coerceAtLeast(minY)
+        c.x = c.x.coerceIn(minX, maxX)
+        c.y = c.y.coerceIn(minY, maxY)
     }
 
     private fun dp(value: Int): Int =
@@ -362,7 +444,6 @@ class GodotRunnerActivity : GodotActivity() {
             val pngBytes = out.toByteArray()
             bitmap.recycle()
 
-            // Also keep latest mcp_viewport.png synced
             runCatching {
                 val target = ProjectWorkspace.viewportFile(this)
                 val tmp = File(target.parentFile, "${target.name}.tmp")
@@ -372,7 +453,9 @@ class GodotRunnerActivity : GodotActivity() {
                 ProjectWorkspace.saveCaptureHistory(this, pngBytes)
             }
 
-            val stats = queryVibeBridgeStats()
+            // Gather full live diagnostics for the MCP agent
+            val stats = queryVibeBridge(JSONObject().put("cmd", "stats"))
+            val tree = queryVibeBridge(JSONObject().put("cmd", "scene_tree"))
             val camera = stats?.optJSONObject("camera")
 
             mainHandler.post {
@@ -383,16 +466,18 @@ class GodotRunnerActivity : GodotActivity() {
                     maxLines = 4
                     setPadding(dp(18), dp(12), dp(18), dp(12))
                 }
+                val statsLine = if (stats != null && stats.optBoolean("ok", false)) {
+                    "\nStats: ${stats.optInt("fps")}fps • ${stats.optInt("draw_calls")}dc • ${stats.optInt("primitives")} prims • ${"%.1f".format(stats.optDouble("video_mem_mb", 0.0))} MB VRAM"
+                } else ""
                 AlertDialog.Builder(this)
-                    .setTitle("Send Capture to Agent")
-                    .setMessage("Captured clean viewport frame (${pngBytes.size / 1024} KB). Add an optional note for the MCP agent:")
+                    .setTitle("Capture & Send to Agent")
+                    .setMessage("Captured clean frame (${pngBytes.size / 1024} KB) + telemetry + scene tree.$statsLine")
                     .setView(input)
                     .setPositiveButton("Send to Agent") { _, _ ->
-                        val note = input.text?.toString().orEmpty()
-                        persistFeedback(pngBytes, note, stats, camera, notifyAgent = true)
+                        persistFeedback(pngBytes, input.text?.toString().orEmpty(), stats, camera, tree, notifyAgent = true)
                     }
                     .setNeutralButton("Save Only") { _, _ ->
-                        persistFeedback(pngBytes, input.text?.toString().orEmpty(), stats, camera, notifyAgent = false)
+                        persistFeedback(pngBytes, input.text?.toString().orEmpty(), stats, camera, tree, notifyAgent = false)
                     }
                     .setNegativeButton("Cancel", null)
                     .show()
@@ -405,11 +490,19 @@ class GodotRunnerActivity : GodotActivity() {
         note: String,
         stats: JSONObject?,
         camera: JSONObject?,
+        tree: JSONObject?,
         notifyAgent: Boolean
     ) {
         Thread {
             runCatching {
-                val cleanStats = stats?.let { JSONObject(it.toString()).apply { remove("camera") } }
+                val cleanStats = stats?.let {
+                    JSONObject(it.toString()).apply {
+                        remove("camera")
+                        if (tree != null && tree.optBoolean("ok", false)) {
+                            put("scene_tree_summary", summarizeTree(tree.optJSONObject("tree"), 3))
+                        }
+                    }
+                }
                 val item = FeedbackQueue.enqueue(
                     context = this,
                     pngBytes = pngBytes,
@@ -424,7 +517,7 @@ class GodotRunnerActivity : GodotActivity() {
                     notifyService(McpForegroundService.EVENT_FEEDBACK_CAPTURED, item.id, item.note)
                 }
                 mainHandler.post {
-                    val msg = if (notifyAgent) "Queued for agent (${item.id})" else "Saved capture (${item.id})"
+                    val msg = if (notifyAgent) "Sent to agent inbox (${item.id})" else "Saved (${item.id})"
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
             }.onFailure { err ->
@@ -436,12 +529,33 @@ class GodotRunnerActivity : GodotActivity() {
         }.start()
     }
 
-    private fun queryVibeBridgeStats(): JSONObject? = runCatching {
+    private fun summarizeTree(node: JSONObject?, maxDepth: Int, depth: Int = 0): JSONArray {
+        val arr = JSONArray()
+        if (node == null || depth > maxDepth) return arr
+        val name = node.optString("name", "")
+        val type = node.optString("type", "")
+        arr.put("$name ($type)")
+        if (depth < maxDepth) {
+            val kids = node.optJSONArray("children")
+            if (kids != null) {
+                for (i in 0 until kids.length().coerceAtMost(24)) {
+                    val child = kids.optJSONObject(i) ?: continue
+                    val sub = summarizeTree(child, maxDepth, depth + 1)
+                    for (j in 0 until sub.length()) {
+                        if (arr.length() < 60) arr.put("  ".repeat(depth + 1) + sub.optString(j))
+                    }
+                }
+            }
+        }
+        return arr
+    }
+
+    private fun queryVibeBridge(payload: JSONObject): JSONObject? = runCatching {
         Socket().use { socket ->
             socket.connect(InetSocketAddress("127.0.0.1", 8766), 500)
             socket.soTimeout = 700
             val out = socket.getOutputStream()
-            out.write("{\"cmd\":\"stats\"}\n".toByteArray(Charsets.UTF_8))
+            out.write((payload.toString() + "\n").toByteArray(Charsets.UTF_8))
             out.flush()
             val line = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8)).readLine()
             if (line.isNullOrBlank()) null else JSONObject(line)
