@@ -117,6 +117,30 @@ object ProjectValidator {
             if (brackets != 0) errors.put("res://$rel has unbalanced brackets ($brackets)")
         }
 
+        // 5. Soft Godot folder-organization check for stray root files
+        val allowedRootFiles = setOf(
+            "project.godot", "main.tscn", "level.json", "icon.svg", "icon.png",
+            "VibeBridge.gd", "MapLoader.gd", "README.md", "project.binary"
+        )
+        root.listFiles()?.filter { it.isFile }?.forEach { f ->
+            if (f.name !in allowedRootFiles) {
+                val ext = f.extension.lowercase()
+                val hint = when (ext) {
+                    "glb", "obj" -> "assets/models/<characters|vehicles|props|env>/"
+                    "png", "jpg", "jpeg", "webp" -> "assets/textures/"
+                    "wav", "ogg", "mp3" -> "assets/audio/"
+                    "gdshader" -> "shaders/"
+                    "gd" -> "scripts/<core|actors|world>/"
+                    "tscn" -> "scenes/"
+                    "json" -> "data/"
+                    else -> null
+                }
+                if (hint != null) {
+                    warnings.put("Folder org tip: move root file res://${f.name} into res://$hint")
+                }
+            }
+        }
+
         return JSONObject()
             .put("ok", errors.length() == 0)
             .put("errorCount", errors.length())

@@ -7,7 +7,7 @@ extends Node
 const LISTEN_HOST := "127.0.0.1"
 const LISTEN_PORT := 8766
 const MAX_TREE_DEPTH := 6
-const BRIDGE_VERSION := 2
+const BRIDGE_VERSION := 3
 
 var _server: TCPServer = null
 var _clients: Array[StreamPeerTCP] = []
@@ -173,6 +173,117 @@ func _handle_command(raw: String) -> Dictionary:
 				"rotation_degrees": [cam.rotation_degrees.x, cam.rotation_degrees.y, cam.rotation_degrees.z],
 			}
 
+		"get_physics":
+			if root != null and root.has_method("get_physics_state"):
+				var st: Dictionary = root.call("get_physics_state")
+				st["ok"] = true
+				return st
+			return {
+				"ok": true,
+				"world": {
+					"gravity": ProjectSettings.get_setting("physics/3d/default_gravity", 9.8),
+					"time_scale": Engine.time_scale,
+				},
+			}
+
+		"set_physics":
+			var patch: Dictionary = req.get("params", {}) if typeof(req.get("params")) == TYPE_DICTIONARY else req
+			if patch.has("time_scale"):
+				Engine.time_scale = clampf(float(patch["time_scale"]), 0.05, 3.0)
+			if root != null and root.has_method("apply_physics_patch"):
+				var updated: Dictionary = root.call("apply_physics_patch", patch)
+				var res: Dictionary = updated.duplicate(true)
+				res["ok"] = true
+				return res
+			var w: Dictionary = patch.get("world", patch)
+			if w.has("gravity"):
+				var space_rid: RID = get_viewport().find_world_3d().space
+				if space_rid.is_valid():
+					PhysicsServer3D.area_set_param(space_rid, PhysicsServer3D.AREA_PARAM_GRAVITY, float(w["gravity"]))
+			if w.has("time_scale"):
+				Engine.time_scale = clampf(float(w["time_scale"]), 0.05, 3.0)
+			return {"ok": true, "time_scale": Engine.time_scale}
+
+		"reset_sandbox":
+			if root != null and root.has_method("reset_arena"):
+				root.call("reset_arena")
+				return {"ok": true, "reset": true}
+			return {"ok": false, "error": "Active scene is not a Sandbox arena"}
+
+		"get_skeleton":
+			var target_path := str(req.get("path", ""))
+			var skel: Skeleton3D = _find_skeleton(root, target_path)
+			var anim: AnimationPlayer = _find_anim_player(root, target_path)
+			var bones: Array = []
+			if skel != null:
+				for i in range(skel.get_bone_count()):
+					var p: Vector3 = skel.get_bone_pose_position(i)
+					var r: Quaternion = skel.get_bone_pose_rotation(i)
+					var e: Vector3 = r.get_euler()
+					bones.append({
+						"index": i,
+						"name": skel.get_bone_name(i),
+						"parent": skel.get_bone_parent(i),
+						"pos": [snappedf(p.x, 0.001), snappedf(p.y, 0.001), snappedf(p.z, 0.001)],
+						"rot_deg": [snappedf(rad_to_deg(e.x), 0.1), snappedf(rad_to_deg(e.y), 0.1), snappedf(rad_to_deg(e.z), 0.1)],
+					})
+			var anims: Array = []
+			if anim != null:
+				for a_name in anim.get_animation_list():
+					anims.append(str(a_name))
+			return {
+				"ok": skel != null or anim != null,
+				"skeleton_path": "" if skel == null else str(root.get_path_to(skel)),
+				"bone_count": bones.size(),
+				"bones": bones,
+				"animation_player": "" if anim == null else str(root.get_path_to(anim)),
+				"animations": anims,
+				"current_animation": "" if anim == null else str(anim.current_animation),
+			}
+
+		"set_bone":
+			var skel_b: Skeleton3D = _find_skeleton(root, str(req.get("path", "")))
+			if skel_b == null:
+				return {"ok": false, "error": "Skeleton3D not found"}
+			var b_name := str(req.get("bone", ""))
+			var b_idx: int = skel_b.find_bone(b_name) if not b_name.is_empty() else int(req.get("bone_index", -1))
+			if b_idx < 0 or b_idx >= skel_b.get_bone_count():
+				return {"ok": false, "error": "Bone not found: " + b_name}
+			if req.has("position") and typeof(req["position"]) == TYPE_ARRAY:
+				var bp: Array = req["position"]
+				if bp.size() >= 3:
+					skel_b.set_bone_pose_position(b_idx, Vector3(float(bp[0]), float(bp[1]), float(bp[2])))
+			if req.has("rotation_deg") and typeof(req["rotation_deg"]) == TYPE_ARRAY:
+				var br: Array = req["rotation_deg"]
+				if br.size() >= 3:
+					var q: Quaternion = Quaternion.from_euler(Vector3(deg_to_rad(float(br[0])), deg_to_rad(float(br[1])), deg_to_rad(float(br[2]))))
+					skel_b.set_bone_pose_rotation(b_idx, q)
+			if req.has("scale") and typeof(req["scale"]) == TYPE_ARRAY:
+				var bs: Array = req["scale"]
+				if bs.size() >= 3:
+					skel_b.set_bone_pose_scale(b_idx, Vector3(float(bs[0]), float(bs[1]), float(bs[2])))
+			return {"ok": true, "bone": skel_b.get_bone_name(b_idx), "bone_index": b_idx}
+
+		"play_anim":
+			var ap: AnimationPlayer = _find_anim_player(root, str(req.get("path", "")))
+			if ap == null:
+				return {"ok": false, "error": "AnimationPlayer not found"}
+			var anim_name := str(req.get("animation", ""))
+			var action := str(req.get("action", "play")).to_lower()
+			if req.has("speed"):
+				ap.speed_scale = float(req["speed"])
+			if action == "stop":
+				ap.stop()
+			elif action == "pause":
+				ap.pause()
+			elif not anim_name.is_empty():
+				if not ap.has_animation(anim_name):
+					return {"ok": false, "error": "Animation not found: " + anim_name}
+				ap.play(anim_name)
+			if req.has("seek"):
+				ap.seek(float(req["seek"]), true)
+			return {"ok": true, "current_animation": str(ap.current_animation), "speed": ap.speed_scale, "playing": ap.is_playing()}
+
 		"eval":
 			var expr_text := str(req.get("code", ""))
 			if expr_text.is_empty():
@@ -208,6 +319,43 @@ func _serialize_node(node: Node, depth: int) -> Dictionary:
 			kids.append(_serialize_node(child, depth + 1))
 		out["children"] = kids
 	return out
+
+func _find_skeleton(root: Node, path_hint: String) -> Skeleton3D:
+	if root == null:
+		return null
+	if not path_hint.is_empty():
+		var candidate := _resolve_node(root, path_hint)
+		if candidate is Skeleton3D:
+			return candidate as Skeleton3D
+		if candidate != null:
+			var nested := _find_first_of_type(candidate, "Skeleton3D")
+			if nested is Skeleton3D:
+				return nested as Skeleton3D
+	var any_skel := _find_first_of_type(root, "Skeleton3D")
+	return any_skel as Skeleton3D if any_skel is Skeleton3D else null
+
+func _find_anim_player(root: Node, path_hint: String) -> AnimationPlayer:
+	if root == null:
+		return null
+	if not path_hint.is_empty():
+		var candidate := _resolve_node(root, path_hint)
+		if candidate is AnimationPlayer:
+			return candidate as AnimationPlayer
+		if candidate != null:
+			var nested := _find_first_of_type(candidate, "AnimationPlayer")
+			if nested is AnimationPlayer:
+				return nested as AnimationPlayer
+	var any_ap := _find_first_of_type(root, "AnimationPlayer")
+	return any_ap as AnimationPlayer if any_ap is AnimationPlayer else null
+
+func _find_first_of_type(node: Node, type_name: String) -> Node:
+	if node.get_class() == type_name:
+		return node
+	for child in node.get_children():
+		var found := _find_first_of_type(child, type_name)
+		if found != null:
+			return found
+	return null
 
 func _count_nodes(node: Node) -> int:
 	var total := 1

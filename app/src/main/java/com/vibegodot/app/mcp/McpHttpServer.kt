@@ -3,6 +3,7 @@ package com.vibegodot.app.mcp
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import com.vibegodot.app.core.AgentChatQueue
 import com.vibegodot.app.core.AppScreenCapture
 import com.vibegodot.app.core.FeedbackQueue
 import com.vibegodot.app.core.ProjectManager
@@ -56,7 +57,7 @@ class McpHttpServer(
                     val payload = JSONObject()
                         .put("ok", true)
                         .put("server", "vibegodot-mcp")
-                        .put("version", "0.5.0")
+                        .put("version", "0.6.0")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("endpoint", "http://$host:$port/mcp")
                     call.respondText(payload.toString(), ContentType.Application.Json, HttpStatusCode.OK)
@@ -128,7 +129,7 @@ class McpHttpServer(
                         "serverInfo",
                         JSONObject()
                             .put("name", "vibegodot-mcp")
-                            .put("version", "0.5.0")
+                            .put("version", "0.6.0")
                     )
                     .put("instructions", McpGuide.INSTRUCTIONS_TEXT.trim())
 
@@ -163,7 +164,10 @@ class McpHttpServer(
                 "runtime_scene_tree", "runtime_get_node", "runtime_set_node",
                 "runtime_move_camera", "runtime_stats", "runtime_eval",
                 "sculpt_create", "sculpt_add_part", "sculpt_brush", "sculpt_op",
-                "sculpt_batch", "sculpt_undo", "sculpt_redo", "sculpt_info", "sculpt_export" -> callTool(method, params)
+                "sculpt_batch", "sculpt_undo", "sculpt_redo", "sculpt_info", "sculpt_export",
+                "run_sandbox", "runtime_get_physics", "runtime_set_physics",
+                "runtime_get_skeleton", "runtime_set_bone", "runtime_play_anim",
+                "get_agent_messages", "reply_to_agent_chat" -> callTool(method, params)
 
                 else -> return rpcError(requestId, -32601, "Unknown method: $method")
             }
@@ -241,7 +245,7 @@ class McpHttpServer(
                 if (path.isBlank()) throw IllegalArgumentException("Missing required argument: path")
                 val deleted = withContext(Dispatchers.IO) { ProjectWorkspace.deleteFile(context, path) }
                 McpState.notifyWorkspaceChanged()
-                val norm = ProjectWorkspace.normalizeRelativePath(path)
+                val norm = ProjectWorkspace.resolveCategoryPath(args.optString("category", ""), path)
                 TerminalLogBuffer.append("[MCP] Delete res://$norm -> $deleted")
                 textOutput = JSONObject().put("ok", true).put("path", "res://$norm").put("deleted", deleted).toString()
             }
@@ -273,7 +277,7 @@ class McpHttpServer(
                 val maxSize = args.optInt("max_size", 512)
                 val quality = args.optInt("quality", 86)
                 if (path.isBlank() || base64.isBlank()) throw IllegalArgumentException("Missing path / base64")
-                val norm = ProjectWorkspace.normalizeRelativePath(path)
+                val norm = ProjectWorkspace.resolveCategoryPath(args.optString("category", ""), path)
                 val json = withContext(Dispatchers.IO) {
                     val sanitized = if (base64.contains(",")) base64.substringAfter(",") else base64
                     val rawBytes = Base64.decode(sanitized.trim(), Base64.DEFAULT)
@@ -364,7 +368,7 @@ class McpHttpServer(
             "preview_model" -> {
                 val path = args.optString("path", "")
                 if (path.isBlank()) throw IllegalArgumentException("Missing required argument: path")
-                val norm = ProjectWorkspace.normalizeRelativePath(path)
+                val norm = ProjectWorkspace.resolveCategoryPath(args.optString("category", ""), path)
                 val file = withContext(Dispatchers.IO) { ProjectWorkspace.resolveSafePath(context, norm) }
                 if (!file.exists() || !file.isFile) throw IllegalArgumentException("Model not found: res://$norm")
                 McpState.requestModelPreview(norm)
@@ -702,6 +706,153 @@ class McpHttpServer(
                 textOutput = res.toString()
             }
 
+            "run_sandbox" -> {
+                val mode = args.optString("mode", "character").trim().lowercase()
+                val rawAsset = args.optString("asset_path", "").trim()
+                val assetRes = if (rawAsset.isNotBlank()) {
+                    "res://${ProjectWorkspace.normalizeRelativePath(rawAsset)}"
+                } else ""
+                val session = JSONObject()
+                    .put("mode", mode)
+                    .put("asset_path", assetRes)
+                if (args.has("engine")) session.put("engine", args.optString("engine", "arcade_default"))
+                args.optJSONObject("physics")?.let { session.put("physics", it) }
+                withContext(Dispatchers.IO) {
+                    ProjectWorkspace.writeTextFile(context, "data/sandbox_session.json", session.toString(2))
+                }
+                val scene = "res://scenes/sandbox/test_arena.tscn"
+                McpState.update { it.copy(activeScene = scene) }
+                TerminalLogBuffer.append("[Sandbox] Launching $mode lab (asset=${assetRes.ifBlank { "default" }})")
+                onRunScene(scene)
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("scene", scene)
+                    .put("mode", mode)
+                    .put("asset_path", assetRes)
+                    .toString()
+            }
+
+            "runtime_get_physics" -> {
+                val res = sendBridgeCommand(JSONObject().put("cmd", "get_physics"))
+                isError = !res.optBoolean("ok", false)
+                textOutput = res.toString()
+            }
+
+            "runtime_set_physics" -> {
+                val paramsObj = args.optJSONObject("params") ?: JSONObject(args.toString())
+                paramsObj.remove("save_preset")
+                if (args.optBoolean("save_preset", false)) {
+                    withContext(Dispatchers.IO) {
+                        val existing = runCatching {
+                            JSONObject(ProjectWorkspace.readTextFile(context, "data/physics_presets.json"))
+                        }.getOrDefault(JSONObject())
+                        val keys = paramsObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = paramsObj.get(k)
+                            if (v is JSONObject && existing.optJSONObject(k) != null) {
+                                val target = existing.getJSONObject(k)
+                                val subKeys = v.keys()
+                                while (subKeys.hasNext()) {
+                                    val sk = subKeys.next()
+                                    target.put(sk, v.get(sk))
+                                }
+                            } else {
+                                existing.put(k, v)
+                            }
+                        }
+                        ProjectWorkspace.writeTextFile(context, "data/physics_presets.json", existing.toString(2))
+                    }
+                    McpState.notifyWorkspaceChanged()
+                }
+                val res = sendBridgeCommand(JSONObject().put("cmd", "set_physics").put("params", paramsObj))
+                isError = !res.optBoolean("ok", false)
+                textOutput = res.toString()
+            }
+
+            "runtime_get_skeleton" -> {
+                val res = sendBridgeCommand(
+                    JSONObject()
+                        .put("cmd", "get_skeleton")
+                        .put("path", args.optString("path", ""))
+                )
+                isError = !res.optBoolean("ok", false)
+                textOutput = res.toString()
+            }
+
+            "runtime_set_bone" -> {
+                val payload = JSONObject()
+                    .put("cmd", "set_bone")
+                    .put("path", args.optString("path", ""))
+                    .put("bone", args.optString("bone", ""))
+                if (args.has("bone_index")) payload.put("bone_index", args.optInt("bone_index", -1))
+                args.optJSONArray("position")?.let { payload.put("position", it) }
+                args.optJSONArray("rotation_deg")?.let { payload.put("rotation_deg", it) }
+                args.optJSONArray("scale")?.let { payload.put("scale", it) }
+                val res = sendBridgeCommand(payload)
+                isError = !res.optBoolean("ok", false)
+                textOutput = res.toString()
+            }
+
+            "runtime_play_anim" -> {
+                val payload = JSONObject()
+                    .put("cmd", "play_anim")
+                    .put("path", args.optString("path", ""))
+                    .put("animation", args.optString("animation", ""))
+                    .put("action", args.optString("action", "play"))
+                if (args.has("speed")) payload.put("speed", args.optDouble("speed", 1.0))
+                if (args.has("seek")) payload.put("seek", args.optDouble("seek", 0.0))
+                val res = sendBridgeCommand(payload)
+                isError = !res.optBoolean("ok", false)
+                textOutput = res.toString()
+            }
+
+            "get_agent_messages" -> {
+                val unreadOnly = args.optBoolean("unread_only", true)
+                val includeImage = args.optBoolean("include_image", true)
+                val limit = args.optInt("limit", 20).coerceIn(1, 60)
+                val msgs = AgentChatQueue.list(context, unreadOnly = unreadOnly, limit = limit)
+                val arr = JSONArray()
+                msgs.forEach { arr.put(it.toJson()) }
+                if (includeImage) {
+                    val lastWithImg = msgs.lastOrNull { it.hasImage }
+                    if (lastWithImg != null) {
+                        val f = AgentChatQueue.readPngFile(context, lastWithImg.id)
+                        if (f != null) {
+                            val bytes = withContext(Dispatchers.IO) { f.readBytes() }
+                            extraImage = JSONObject()
+                                .put("type", "image")
+                                .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                                .put("mimeType", "image/png")
+                        }
+                    }
+                }
+                if (args.optBoolean("mark_read", false)) {
+                    AgentChatQueue.markUserMessagesRead(context, msgs.map { it.id }.toSet())
+                }
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("count", msgs.size)
+                    .put("pendingUserCount", AgentChatQueue.pendingUserCount(context))
+                    .put("messages", arr)
+                    .toString()
+            }
+
+            "reply_to_agent_chat" -> {
+                val msgText = args.optString("text", "").trim()
+                if (msgText.isBlank()) throw IllegalArgumentException("Missing required argument: text")
+                val status = args.optString("status", "applied")
+                val reply = AgentChatQueue.postAgentReply(context, msgText, status)
+                if (args.optBoolean("mark_user_read", true)) {
+                    AgentChatQueue.markUserMessagesRead(context)
+                }
+                TerminalLogBuffer.append("[Chat] AI reply: $msgText")
+                textOutput = JSONObject()
+                    .put("ok", true)
+                    .put("reply", reply.toJson())
+                    .toString()
+            }
+
             "sculpt_batch" -> {
                 val ops = args.optJSONArray("ops")
                     ?: throw IllegalArgumentException("Missing required argument: ops (array of {tool, args})")
@@ -764,8 +915,9 @@ class McpHttpServer(
             .put(toolDef("search_project_files", "Case-insensitive text search across project files.", JSONObject()
                 .put("query", prop("string", "Search query."))
                 .put("dir", prop("string", "Optional subdirectory.")), listOf("query")))
-            .put(toolDef("upload_asset", "Upload Base64-encoded binary asset (GLB, OBJ, PNG, JPG). Set optimize=true to resize/compress images.", JSONObject()
-                .put("path", prop("string", "Target path."))
+            .put(toolDef("upload_asset", "Upload Base64-encoded binary asset (GLB, OBJ, PNG, JPG). Set optimize=true to resize/compress images. Use category to auto-route into Godot folders.", JSONObject()
+                .put("path", prop("string", "Target path or filename."))
+                .put("category", prop("string", "Optional Godot folder category: character|vehicle|prop|env|texture|audio|shader|script|scene|data."))
                 .put("base64", prop("string", "Base64 bytes."))
                 .put("optimize", prop("boolean", "Resize/compress JPG or PNG on upload (default false)."))
                 .put("max_size", prop("integer", "Max dimension when optimize=true (default 512, 128..2048)."))
@@ -904,10 +1056,44 @@ class McpHttpServer(
             .put(toolDef("sculpt_undo", "Undo the last sculpt step.", JSONObject(), emptyList()))
             .put(toolDef("sculpt_redo", "Redo the previously undone sculpt step.", JSONObject(), emptyList()))
             .put(toolDef("sculpt_info", "Inspect current sculpt vertex/triangle count, bounds, materials, and undo depth.", JSONObject(), emptyList()))
-            .put(toolDef("sculpt_export", "Export active sculpt model as multi-material GLB v2 (default) or OBJ directly into res://assets/.", JSONObject()
-                .put("path", prop("string", "Output path (e.g. res://assets/dragon_pillar.glb)."))
+            .put(toolDef("sculpt_export", "Export active sculpt model as multi-material GLB v2 (default) or OBJ into res://assets/ (or category subfolder).", JSONObject()
+                .put("path", prop("string", "Output path or filename (e.g. dragon_pillar.glb)."))
+                .put("category", prop("string", "Optional Godot folder category: character|vehicle|prop|env."))
                 .put("format", prop("string", "glb (default) or obj."))
                 .put("preview", prop("boolean", "Open Tab 3 viewer on exported file (default false).")), listOf("path")))
+            .put(toolDef("run_sandbox", "Launch the isolated Sandbox Test Lab (character movement, vehicle crash arena, or prop scale studio).", JSONObject()
+                .put("mode", prop("string", "character|vehicle|prop"))
+                .put("asset_path", prop("string", "Optional res:// path to GLB/OBJ model to load inside the lab."))
+                .put("engine", prop("string", "Optional physics engine profile: arcade_default|low_grav_wuxia|heavy_sim or custom."))
+                .put("physics", prop("object", "Optional live physics override dictionary.")), listOf("mode")))
+            .put(toolDef("runtime_get_physics", "Read live global world, character, vehicle, active_engine, and custom_sliders physics state.", JSONObject(), emptyList()))
+            .put(toolDef("runtime_set_physics", "Edit ANY physics param live (gravity, time_scale, move_speed, jump_velocity, engine_force, tire_grip, mass, active_engine, custom_sliders). Set save_preset=true to persist.", JSONObject()
+                .put("params", prop("object", "Nested patch object (world/character/vehicle/active_engine/custom_sliders)."))
+                .put("save_preset", prop("boolean", "Also save changes into res://data/physics_presets.json (default false).")), listOf("params")))
+            .put(toolDef("runtime_get_skeleton", "Inspect Skeleton3D bones (name, index, parent, pos, rot_deg) and AnimationPlayer animations on a loaded GLB.", JSONObject()
+                .put("path", prop("string", "Optional node path hint.")), emptyList()))
+            .put(toolDef("runtime_set_bone", "Edit a live Skeleton3D bone pose (position, rotation_deg, scale) without restarting Godot.", JSONObject()
+                .put("path", prop("string", "Optional node path hint."))
+                .put("bone", prop("string", "Bone name."))
+                .put("bone_index", prop("integer", "Alternative bone index."))
+                .put("position", prop("array", "[x, y, z]"))
+                .put("rotation_deg", prop("array", "[rx, ry, rz] degrees."))
+                .put("scale", prop("array", "[sx, sy, sz]")), emptyList()))
+            .put(toolDef("runtime_play_anim", "Control AnimationPlayer live (play/pause/stop/speed/seek).", JSONObject()
+                .put("path", prop("string", "Optional node path hint."))
+                .put("animation", prop("string", "Animation name."))
+                .put("action", prop("string", "play|pause|stop (default play)."))
+                .put("speed", prop("number", "Playback speed scale."))
+                .put("seek", prop("number", "Seek timestamp in seconds.")), emptyList()))
+            .put(toolDef("get_agent_messages", "Read user messages sent from the collapsible in-run LAB CHAT sidebar (plus optional attached screenshot, camera, stats).", JSONObject()
+                .put("unread_only", prop("boolean", "Only return pending unread user messages (default true)."))
+                .put("include_image", prop("boolean", "Include latest attached PNG if present (default true)."))
+                .put("mark_read", prop("boolean", "Mark returned messages read (default false)."))
+                .put("limit", prop("integer", "Max messages (default 20).")), emptyList()))
+            .put(toolDef("reply_to_agent_chat", "Send a reply directly back into the user's in-run LAB CHAT sidebar.", JSONObject()
+                .put("text", prop("string", "Short clear status/fix message."))
+                .put("status", prop("string", "applied|info|warning (default applied)."))
+                .put("mark_user_read", prop("boolean", "Mark pending user messages as read (default true).")), listOf("text")))
     }
 
     private fun prop(type: String, description: String): JSONObject =
@@ -960,14 +1146,14 @@ class McpHttpServer(
             "sculpt_redo" -> SculptEngine.redo()
             "sculpt_info" -> SculptEngine.infoJson()
             "sculpt_export" -> {
-                val rawPath = args.optString("path", "res://assets/sculpt_model.glb")
+                val rawPath = args.optString("path", "res://assets/models/props/sculpt_model.glb")
                 val fmt = args.optString("format", rawPath.substringAfterLast('.', "glb")).lowercase()
                 val normalizedPath = if (rawPath.endsWith(".glb", true) || rawPath.endsWith(".obj", true)) {
                     rawPath
                 } else {
                     "$rawPath.$fmt"
                 }
-                val rel = ProjectWorkspace.normalizeRelativePath(normalizedPath)
+                val rel = ProjectWorkspace.resolveCategoryPath(args.optString("category", ""), normalizedPath)
                 val file = if (fmt == "obj") {
                     val objText = SculptEngine.exportObjString()
                     ProjectWorkspace.writeTextFile(context, rel, objText)

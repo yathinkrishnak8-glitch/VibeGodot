@@ -22,8 +22,12 @@ Key rules:
 - Every run_scene() packs the active project into a Godot 4.3 PCK v2 (incremental cache) and launches :godot_runner via --main-pack. Run buttons automatically honor `run/main_scene` from `project.godot`.
 - When the user clicks the in-run **CAP** overlay pill inside :godot_runner, it saves a clean PixelCopy frame + note + camera + stats to the feedback queue. Check `get_feedback_queue()` / `get_latest_feedback()` and call `ack_feedback(id)` once addressed.
 - For large textures, pass `optimize=true, max_size=512` to `upload_asset` to shrink PCK size and startup decode time.
-- **Native 3D Sculpting**: Build detailed multi-material GLB v2 or OBJ props offline with `sculpt_create`, `sculpt_add_part` (supports `sphere`, `icosphere`, `box`, `cylinder`, `cone`, `torus`, `capsule`, `plane`, `lathe`, `tube`), `sculpt_brush` (`inflate|deflate|push|grab|smooth|flatten|pinch|crease|clay` with XYZ symmetry), `sculpt_op` (`subdivide|noise_displace|smooth_all|auto_ground|scale|rotate|translate|set_material`), `sculpt_batch` (compose an entire model in one call!), and `sculpt_export` -> `res://assets/<name>.glb`.
-- Call get_app_guide(topic="sculpting") or get_app_guide(topic="open_world") or get_ui_map() before large tasks.
+- **Native 3D Sculpting**: Build detailed multi-material GLB v2 or OBJ props offline with `sculpt_create`, `sculpt_add_part` (supports `sphere`, `icosphere`, `box`, `cylinder`, `cone`, `torus`, `capsule`, `plane`, `lathe`, `tube`), `sculpt_brush` (`inflate|deflate|push|grab|smooth|flatten|pinch|crease|clay` with XYZ symmetry), `sculpt_op` (`subdivide|noise_displace|smooth_all|auto_ground|scale|rotate|translate|set_material`), `sculpt_batch` (compose an entire model in one call!), and `sculpt_export` -> `res://assets/models/<category>/<name>.glb`.
+- **Sandbox Test Lab & Live Physics**: Launch isolated testing with `run_sandbox(mode="character|vehicle|prop", asset_path?)`. Tune ANY physics value live via `runtime_set_physics(params, save_preset?)` (world `gravity`, `time_scale` slow-mo, `character`, `vehicle`, switchable `active_engine`, and AI-editable `custom_sliders` that auto-appear in the user's in-run **LAB -> PHYS** sidebar!).
+- **Skeleton / Bone / Animation Control**: Inspect and edit any loaded GLB rig live via `runtime_get_skeleton()`, `runtime_set_bone(bone, position?, rotation_deg?, scale?)`, and `runtime_play_anim(animation, action?, speed?, seek?)`.
+- **2-Way In-Run Sidebar Chat**: Read user requests sent from the collapsible **LAB -> CHAT** drawer with `get_agent_messages()` and answer directly back inside the runner UI with `reply_to_agent_chat(text, status)`.
+- **Godot Folder Convention**: Use `category` on `upload_asset`/`sculpt_export` (`character|vehicle|prop|env|texture|audio|shader|script|scene|data`) to keep `res://` organized cleanly.
+- Call get_app_guide(topic="sandbox") or get_app_guide(topic="sculpting") or get_app_guide(topic="open_world") or get_ui_map() before large tasks.
 - Standard build loop: get_project_info -> validate_project -> edit scripts/level.json/models -> run_scene -> wait ~3-4s -> get_terminal_logs -> runtime_stats / runtime_scene_tree -> runtime_move_camera + capture_viewport from multiple angles -> fix errors -> runtime_set_node for live tweaks.
 - To inspect the VibeGodot app UI itself (MCP, Editor, Viewer GLES3/Canvas, Terminal), use navigate_tab(tab) and capture_app_screen(tab).
 """
@@ -34,6 +38,7 @@ Key rules:
         .put(resource("vibegodot://guide/schemas", "level.json, MapLoader.gd & VibeBridge Schemas", "Exact JSON formats and GDScript hooks supported out of the box.", "text/markdown"))
         .put(resource("vibegodot://guide/open_world", "HQ Open-World Map Playbook", "How to build a high-quality mobile open-world map in Godot 4.3 GL Compatibility.", "text/markdown"))
         .put(resource("vibegodot://guide/sculpting", "Native 3D Sculpting Playbook", "How to sculpt detailed multi-material GLB v2 props offline via sculpt_* MCP tools.", "text/markdown"))
+        .put(resource("vibegodot://guide/sandbox", "Sandbox Test Lab, Physics, Skeletons & Sidebar Guide", "How to test characters/vehicles/props, switch physics engines, add custom sidebar sliders, edit bones/animations, and use 2-way chat.", "text/markdown"))
 
     fun readResource(uri: String): JSONObject {
         val topic = when (uri.trim()) {
@@ -42,6 +47,7 @@ Key rules:
             "vibegodot://guide/schemas" -> "schemas"
             "vibegodot://guide/open_world" -> "open_world"
             "vibegodot://guide/sculpting" -> "sculpting"
+            "vibegodot://guide/sandbox" -> "sandbox"
             else -> throw IllegalArgumentException("Unknown resource URI: $uri")
         }
         return JSONObject().put(
@@ -122,7 +128,7 @@ Run a full diagnostic pass on the active VibeGodot project:
         val state = McpState.state.value
         val tabs = JSONArray()
             .put(JSONObject().put("index", 0).put("id", "mcp").put("title", "MCP Control")
-                .put("features", JSONArray(listOf("Server toggle (:8765)", "WakeLock switch", "Copy endpoint", "Multi-project switcher/create/import/export zip", "Reset starter (with confirm dialog)", "Feedback Inbox card (unread badge + copy prompt)", "Recent viewport capture strip", "49 MCP tools summary"))))
+                .put("features", JSONArray(listOf("Server toggle (:8765)", "WakeLock switch", "Copy endpoint", "Multi-project switcher/create/import/export zip", "Reset starter (with confirm dialog)", "Feedback Inbox card (unread badge + copy prompt)", "Recent viewport capture strip", "57 MCP tools summary"))))
             .put(JSONObject().put("index", 1).put("id", "editor").put("title", "Script Editor")
                 .put("features", JSONArray(listOf("Dynamic editable file chips", "Validate button + banner", "Undo last snapshot button", "Refresh", "Monospace editor with line count", "Reload / Save / Run"))))
             .put(JSONObject().put("index", 2).put("id", "viewer").put("title", "Model Viewer")
@@ -218,13 +224,48 @@ Use `sculpt_batch` to build an entire detailed, multi-material `.glb` prop in **
 - **Export**: `sculpt_export(path="res://assets/my_prop.glb", preview=true)` writes a compact, multi-material GLB v2 straight into the project and refreshes Tab 3!
 """.trimIndent()
 
+        val sandbox = """
+# Sandbox Test Lab, Switchable Physics, Skeletons & 2-Way Sidebar
+## 1. Isolated Sandbox (`res://scenes/sandbox/test_arena.tscn`)
+- `run_sandbox(mode="character"|"vehicle"|"prop", asset_path="res://assets/models/...", engine="arcade_default|low_grav_wuxia|heavy_sim")`
+- **character**: grid floor, stairs, jump ledges, ramp, moving platform, `1.75m` scale dummy, touch D-pad + Jump/Run.
+- **vehicle**: tuned arcade raycast suspension rig, launch ramp, speed bumps, slalom cones, rigidbody **crash wall**, gas/brake/steer pedals.
+- **prop**: studio turntable + `1.75m` human scale dummy for scale & normal checks.
+
+## 2. Live Editable & Switchable Physics (`res://data/physics_presets.json`)
+- Read live state: `runtime_get_physics()`
+- Patch live (no restart!): `runtime_set_physics(params={...}, save_preset=true)`
+- Editable groups: `world` (`gravity`, `time_scale`, `bounce`, `friction`), `character` (`move_speed`, `sprint_multiplier`, `jump_velocity`, `acceleration`, `air_control`, `max_slope_deg`, `height`, `radius`), `vehicle` (`mass`, `engine_force`, `max_speed`, `brake_force`, `max_steer_deg`, `turn_speed`, `suspension_stiffness`, `suspension_damping`, `suspension_rest`, `tire_grip`, `center_of_mass_y`, `crash_impulse`), `active_engine`.
+- **Custom Sidebar Sliders**: Add items to `custom_sliders` in `res://data/physics_presets.json` (`[{"label":"Drift Boost","group":"vehicle","key":"engine_force","min":5,"max":45,"value":22}]`) and they auto-render inside the user's **LAB -> PHYS** sidebar!
+- **Custom Physics Engines / C++**: For custom GDScript engines, extend `res://scripts/core/PhysicsRig.gd` or `res://scripts/actors/SandboxManager.gd` and register a new `active_engine` mode. Native C++/GDExtension physics engines can be compiled via GitHub Actions for `arm64-v8a` in Phase 2.
+
+## 3. Skeleton, Bone & Animation Live Editing
+- `runtime_get_skeleton(path?)` -> returns all `Skeleton3D` bones (`name`, `index`, `parent`, `pos`, `rot_deg`) and `AnimationPlayer` clip names.
+- `runtime_set_bone(bone, position?, rotation_deg?, scale?)` -> live pose tweak.
+- `runtime_play_anim(animation, action="play|pause|stop", speed?, seek?)` -> live animation preview.
+
+## 4. 2-Way In-Run Sidebar Chat
+- `get_agent_messages(unread_only=true, include_image=true, mark_read=false)` -> reads notes (+ optional PNG/camera/stats) sent from the **LAB -> CHAT** sidebar inside `:godot_runner`.
+- `reply_to_agent_chat(text="Lowered center_of_mass_y to -0.45", status="applied")` -> posts reply straight back to the sidebar.
+
+## 5. Godot Folder Convention
+```text
+res://scenes/ (main.tscn, sandbox/)
+res://scripts/ (core/, actors/, world/)
+res://assets/models/ (characters/, vehicles/, props/, env/)
+res://assets/textures/ | res://assets/audio/
+res://shaders/ | res://data/ (level.json, physics_presets.json, sandbox_session.json)
+```
+""".trimIndent()
+
         return when (normalized) {
             "overview" -> overview
             "workflows" -> workflows
             "schemas" -> schemas
             "open_world", "openworld", "hq", "map" -> openWorld
             "sculpting", "sculpt", "model", "glb" -> sculpting
-            else -> listOf(overview, workflows, schemas, openWorld, sculpting).joinToString("\n\n---\n\n")
+            "sandbox", "physics", "skeleton", "lab", "chat" -> sandbox
+            else -> listOf(overview, workflows, schemas, openWorld, sculpting, sandbox).joinToString("\n\n---\n\n")
         }
     }
 

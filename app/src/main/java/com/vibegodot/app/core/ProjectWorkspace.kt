@@ -84,10 +84,10 @@ object ProjectWorkspace {
             scriptCache.parentFile?.mkdirs()
             scriptCache.writeText("list=[]\n", Charsets.UTF_8)
         }
-        // Seed or upgrade VibeBridge.gd when missing or outdated (< BRIDGE_VERSION 2)
+        // Seed or upgrade VibeBridge.gd when missing or outdated (< BRIDGE_VERSION 3)
         val bridgeFile = File(root, "VibeBridge.gd")
         val needsBridgeUpgrade = !bridgeFile.exists() || runCatching {
-            !bridgeFile.readText(Charsets.UTF_8).contains("BRIDGE_VERSION := 2")
+            !bridgeFile.readText(Charsets.UTF_8).contains("BRIDGE_VERSION := 3")
         }.getOrDefault(false)
         if (needsBridgeUpgrade) {
             runCatching {
@@ -96,6 +96,40 @@ object ProjectWorkspace {
                 }
             }
         }
+        // Seed Sandbox Test Lab templates & PhysicsRig without overwriting user edits
+        val supportAssets = listOf(
+            "data/physics_presets.json",
+            "scripts/core/PhysicsRig.gd",
+            "scripts/actors/SandboxManager.gd",
+            "scenes/sandbox/test_arena.tscn"
+        )
+        for (rel in supportAssets) {
+            val dest = File(root, rel)
+            if (!dest.exists()) {
+                runCatching {
+                    dest.parentFile?.mkdirs()
+                    context.assets.open("$STARTER_ASSET_ROOT/$rel").use { input ->
+                        dest.outputStream().use { out -> input.copyTo(out) }
+                    }
+                }
+            }
+        }
+        // Ensure Godot-standard folders exist for AI organization
+        listOf(
+            "scenes/sandbox",
+            "scripts/core",
+            "scripts/actors",
+            "scripts/world",
+            "assets/models/characters",
+            "assets/models/vehicles",
+            "assets/models/props",
+            "assets/models/env",
+            "assets/textures",
+            "assets/audio",
+            "shaders",
+            "data"
+        ).forEach { File(root, it).mkdirs() }
+
         // Ensure VibeBridge autoload is registered in project.godot
         val projectGodot = File(root, "project.godot")
         if (projectGodot.exists() && bridgeFile.exists()) {
@@ -105,6 +139,32 @@ object ProjectWorkspace {
                 projectGodot.writeText(txt.trimEnd() + "\n" + addition, Charsets.UTF_8)
             }
         }
+    }
+
+    /**
+     * Routes an asset/file name into the canonical Godot 4.3 subfolder when a `category` hint is provided.
+     * Example: category="vehicle", rawPath="rally_car.glb" -> "assets/models/vehicles/rally_car.glb"
+     */
+    fun resolveCategoryPath(category: String?, rawPath: String): String {
+        val clean = normalizeRelativePath(rawPath)
+        val cat = category?.trim()?.lowercase().orEmpty()
+        if (cat.isBlank() || clean.contains('/')) return clean
+        val folder = when (cat) {
+            "character", "characters", "player", "npc", "actor" -> "assets/models/characters"
+            "vehicle", "vehicles", "car", "cars", "ship" -> "assets/models/vehicles"
+            "prop", "props", "item", "weapon" -> "assets/models/props"
+            "env", "environment", "terrain", "tree", "rock", "building" -> "assets/models/env"
+            "model", "models", "glb", "obj" -> "assets/models/props"
+            "texture", "textures", "tex", "image" -> "assets/textures"
+            "audio", "sfx", "music", "sound" -> "assets/audio"
+            "shader", "shaders" -> "shaders"
+            "script", "scripts", "gd" -> "scripts/actors"
+            "scene", "scenes" -> "scenes"
+            "sandbox" -> "scenes/sandbox"
+            "data", "json", "config" -> "data"
+            else -> return clean
+        }
+        return "$folder/$clean"
     }
 
     /**

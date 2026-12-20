@@ -32,7 +32,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -88,7 +90,10 @@ private fun queryDisplayName(context: android.content.Context, uri: Uri): String
 
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
-fun ModelViewerTab(onShowMessage: (String) -> Unit) {
+fun ModelViewerTab(
+    onRunScene: (String) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val mcpState by McpState.state.collectAsStateWithLifecycle()
@@ -107,6 +112,67 @@ fun ModelViewerTab(onShowMessage: (String) -> Unit) {
     var sculptRadius by remember { mutableStateOf(0.32f) }
     var sculptMesh by remember { mutableStateOf<GlbMeshData>(SculptEngine.toGlbMeshData()) }
     var sculptStatus by remember { mutableStateOf("") }
+    var showLabDialog by remember { mutableStateOf(false) }
+
+    fun launchInSandbox(labMode: String) {
+        showLabDialog = false
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val assetRel = if (mode == "sculpt") {
+                        val bytes = SculptEngine.exportGlbBytes()
+                        val cat = when (labMode) {
+                            "character" -> "character"
+                            "vehicle" -> "vehicle"
+                            else -> "prop"
+                        }
+                        val rel = ProjectWorkspace.resolveCategoryPath(cat, "lab_sculpt.glb")
+                        ProjectWorkspace.writeBinaryFile(context, rel, bytes)
+                        rel
+                    } else {
+                        selectedModel?.let { ProjectWorkspace.normalizeRelativePath(it) } ?: ""
+                    }
+                    val session = JSONObject()
+                        .put("mode", labMode)
+                        .put("asset_path", if (assetRel.isNotBlank()) "res://$assetRel" else "")
+                    ProjectWorkspace.writeTextFile(context, "data/sandbox_session.json", session.toString(2))
+                    assetRel
+                }
+            }
+            res.onSuccess { rel ->
+                McpState.notifyWorkspaceChanged()
+                TerminalLogBuffer.append("[Sandbox] Launch $labMode (asset=${rel.ifBlank { "default" }})")
+                onRunScene("res://scenes/sandbox/test_arena.tscn")
+            }.onFailure { err ->
+                onShowMessage("Lab launch failed: ${err.message}")
+            }
+        }
+    }
+
+    if (showLabDialog) {
+        AlertDialog(
+            onDismissRequest = { showLabDialog = false },
+            title = { Text("Test in Sandbox Lab") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (mode == "sculpt") "Exports current sculpt GLB into the matching Godot folder and launches the isolated test arena."
+                        else "Loads ${selectedModel?.substringAfterLast('/') ?: "default test rig"} inside the isolated test arena.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(onClick = { launchInSandbox("character") }) { Text("Character") }
+                        Button(onClick = { launchInSandbox("vehicle") }) { Text("Vehicle") }
+                        OutlinedButton(onClick = { launchInSandbox("prop") }) { Text("Prop") }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                OutlinedButton(onClick = { showLabDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     var loadProgress by remember { mutableIntStateOf(0) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -235,6 +301,11 @@ fun ModelViewerTab(onShowMessage: (String) -> Unit) {
             Spacer(modifier = Modifier.weight(1f))
             IconButton(onClick = { openDocumentLauncher.launch(arrayOf("*/*")) }) {
                 Icon(Icons.Default.FolderOpen, contentDescription = "Open GLB/OBJ from phone")
+            }
+            if (mode == "local" || mode == "sculpt") {
+                IconButton(onClick = { showLabDialog = true }) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "Test model in Sandbox Lab")
+                }
             }
             if (mode == "local" && selectedModel != null) {
                 IconButton(onClick = {

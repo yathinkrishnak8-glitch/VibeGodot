@@ -272,7 +272,10 @@ private fun VibeGodotShell(
                     onRunScene = onRunScene,
                     onShowMessage = showToast
                 )
-                MainActivity.TAB_VIEWER -> ModelViewerTab(onShowMessage = showToast)
+                MainActivity.TAB_VIEWER -> ModelViewerTab(
+                    onRunScene = onRunScene,
+                    onShowMessage = showToast
+                )
                 MainActivity.TAB_TERMINAL -> LiveTerminalTab(
                     onRunScene = onRunScene,
                     onShowMessage = showToast
