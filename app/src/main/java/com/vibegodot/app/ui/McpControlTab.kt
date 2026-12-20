@@ -440,7 +440,7 @@ fun McpControlTab(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("AI Tools (40 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("AI Tools (49 via JSON-RPC 2.0)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text("Requests: ${state.requestCount} • Last: ${state.lastRequestSummary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(modifier = Modifier.height(2.dp))
                 listOf(
@@ -449,6 +449,7 @@ fun McpControlTab(
                     "Projects: list/create/switch/delete_project, get_project_info, reset",
                     "Safety: validate_project, list_snapshots, rollback_snapshot",
                     "Models: inspect_model, preview_model (GLB v2 + OBJ)",
+                    "Sculpt (Offline GLB v2): sculpt_create, add_part, brush, op, batch, undo/redo, info, export",
                     "Scene: create_scene, update_level_json, run_scene, stop_scene",
                     "Runtime (VibeBridge :8766): scene_tree, stats (tris/VRAM/ms), get/set_node, move_camera, eval",
                     "Feedback Inbox: get_feedback_queue, get_latest_feedback, ack_feedback",

@@ -72,18 +72,22 @@ fun GlbPreviewPane(
     mesh: GlbMeshData,
     useGles: Boolean,
     onGlesUnavailable: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sculptTouchEnabled: Boolean = false,
+    onSculptRay: ((origin: FloatArray, dir: FloatArray, isStart: Boolean) -> Unit)? = null
 ) {
     var rotY by remember { mutableFloatStateOf(0.65f) }
     var rotX by remember { mutableFloatStateOf(0.35f) }
     var zoom by remember { mutableFloatStateOf(3.8f) }
     var renderMode by remember { mutableStateOf(RenderMode.SHADED) }
-    var autoSpin by remember { mutableStateOf(true) }
+    var autoSpin by remember { mutableStateOf(!sculptTouchEnabled) }
     var showGrid by remember { mutableStateOf(true) }
     var showAxes by remember { mutableStateOf(true) }
     var cullBackFaces by remember { mutableStateOf(false) }
     var showInspector by remember { mutableStateOf(false) }
 
+    val sculptEnabledParam = sculptTouchEnabled
+    val rayCallbackParam = onSculptRay
     var glViewRef by remember { mutableStateOf<GlbGlSurfaceView?>(null) }
 
     LaunchedEffect(useGles, autoSpin) {
@@ -104,13 +108,15 @@ fun GlbPreviewPane(
         glViewRef?.setMesh(mesh)
     }
 
-    LaunchedEffect(glViewRef, renderMode, autoSpin, showGrid, showAxes, cullBackFaces) {
-        glViewRef?.glRenderer?.let { r ->
-            r.renderMode = renderMode
-            r.autoSpin = autoSpin
-            r.showGrid = showGrid
-            r.showAxes = showAxes
-            r.cullBackFaces = cullBackFaces
+    LaunchedEffect(glViewRef, renderMode, autoSpin, showGrid, showAxes, cullBackFaces, sculptTouchEnabled, onSculptRay) {
+        glViewRef?.let { v ->
+            v.sculptTouchEnabled = sculptTouchEnabled
+            v.setOnSculptRay(onSculptRay)
+            v.glRenderer.renderMode = renderMode
+            v.glRenderer.autoSpin = if (sculptTouchEnabled) false else autoSpin
+            v.glRenderer.showGrid = showGrid
+            v.glRenderer.showAxes = showAxes
+            v.glRenderer.cullBackFaces = cullBackFaces
         }
     }
 
@@ -198,6 +204,8 @@ fun GlbPreviewPane(
                             onGlesUnavailable()
                         }.apply {
                             setOnUserInteract { autoSpin = false }
+                            this.sculptTouchEnabled = sculptEnabledParam
+                            setOnSculptRay(rayCallbackParam)
                             setMesh(mesh)
                             glRenderer.renderMode = renderMode
                             glRenderer.autoSpin = autoSpin
@@ -404,7 +412,11 @@ fun GlbPreviewPane(
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp
             )
-            Text("Drag orbit • Pinch zoom", color = Color(0xFFADB6C8), fontSize = 11.sp)
+            Text(
+                if (sculptTouchEnabled) "1-finger sculpt • Pinch zoom" else "Drag orbit • Pinch zoom",
+                color = if (sculptTouchEnabled) Color(0xFF7CE0C3) else Color(0xFFADB6C8),
+                fontSize = 11.sp
+            )
         }
     }
 }

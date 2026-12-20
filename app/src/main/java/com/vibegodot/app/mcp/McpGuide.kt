@@ -22,7 +22,8 @@ Key rules:
 - Every run_scene() packs the active project into a Godot 4.3 PCK v2 (incremental cache) and launches :godot_runner via --main-pack. Run buttons automatically honor `run/main_scene` from `project.godot`.
 - When the user clicks the in-run **CAP** overlay pill inside :godot_runner, it saves a clean PixelCopy frame + note + camera + stats to the feedback queue. Check `get_feedback_queue()` / `get_latest_feedback()` and call `ack_feedback(id)` once addressed.
 - For large textures, pass `optimize=true, max_size=512` to `upload_asset` to shrink PCK size and startup decode time.
-- Call get_app_guide(topic="open_world") or get_ui_map() before large tasks.
+- **Native 3D Sculpting**: Build detailed multi-material GLB v2 or OBJ props offline with `sculpt_create`, `sculpt_add_part` (supports `sphere`, `icosphere`, `box`, `cylinder`, `cone`, `torus`, `capsule`, `plane`, `lathe`, `tube`), `sculpt_brush` (`inflate|deflate|push|grab|smooth|flatten|pinch|crease|clay` with XYZ symmetry), `sculpt_op` (`subdivide|noise_displace|smooth_all|auto_ground|scale|rotate|translate|set_material`), `sculpt_batch` (compose an entire model in one call!), and `sculpt_export` -> `res://assets/<name>.glb`.
+- Call get_app_guide(topic="sculpting") or get_app_guide(topic="open_world") or get_ui_map() before large tasks.
 - Standard build loop: get_project_info -> validate_project -> edit scripts/level.json/models -> run_scene -> wait ~3-4s -> get_terminal_logs -> runtime_stats / runtime_scene_tree -> runtime_move_camera + capture_viewport from multiple angles -> fix errors -> runtime_set_node for live tweaks.
 - To inspect the VibeGodot app UI itself (MCP, Editor, Viewer GLES3/Canvas, Terminal), use navigate_tab(tab) and capture_app_screen(tab).
 """
@@ -32,6 +33,7 @@ Key rules:
         .put(resource("vibegodot://guide/workflows", "AI Build & Visual Debug Workflows", "Step-by-step loops for scripts, scenes, models, and live runtime inspection.", "text/markdown"))
         .put(resource("vibegodot://guide/schemas", "level.json, MapLoader.gd & VibeBridge Schemas", "Exact JSON formats and GDScript hooks supported out of the box.", "text/markdown"))
         .put(resource("vibegodot://guide/open_world", "HQ Open-World Map Playbook", "How to build a high-quality mobile open-world map in Godot 4.3 GL Compatibility.", "text/markdown"))
+        .put(resource("vibegodot://guide/sculpting", "Native 3D Sculpting Playbook", "How to sculpt detailed multi-material GLB v2 props offline via sculpt_* MCP tools.", "text/markdown"))
 
     fun readResource(uri: String): JSONObject {
         val topic = when (uri.trim()) {
@@ -39,6 +41,7 @@ Key rules:
             "vibegodot://guide/workflows" -> "workflows"
             "vibegodot://guide/schemas" -> "schemas"
             "vibegodot://guide/open_world" -> "open_world"
+            "vibegodot://guide/sculpting" -> "sculpting"
             else -> throw IllegalArgumentException("Unknown resource URI: $uri")
         }
         return JSONObject().put(
@@ -119,11 +122,11 @@ Run a full diagnostic pass on the active VibeGodot project:
         val state = McpState.state.value
         val tabs = JSONArray()
             .put(JSONObject().put("index", 0).put("id", "mcp").put("title", "MCP Control")
-                .put("features", JSONArray(listOf("Server toggle (:8765)", "WakeLock switch", "Copy endpoint", "Multi-project switcher/create/import/export zip", "Reset starter (with confirm dialog)", "Feedback Inbox card (unread badge + copy prompt)", "Recent viewport capture strip", "40 MCP tools summary"))))
+                .put("features", JSONArray(listOf("Server toggle (:8765)", "WakeLock switch", "Copy endpoint", "Multi-project switcher/create/import/export zip", "Reset starter (with confirm dialog)", "Feedback Inbox card (unread badge + copy prompt)", "Recent viewport capture strip", "49 MCP tools summary"))))
             .put(JSONObject().put("index", 1).put("id", "editor").put("title", "Script Editor")
                 .put("features", JSONArray(listOf("Dynamic editable file chips", "Validate button + banner", "Undo last snapshot button", "Refresh", "Monospace editor with line count", "Reload / Save / Run"))))
             .put(JSONObject().put("index", 2).put("id", "viewer").put("title", "Model Viewer")
-                .put("features", JSONArray(listOf("Local 3D (GLES3 default + Canvas fallback)", "SculptGL WebView fallback", "Open GLB/OBJ from phone (SAF)", "Delete model", "Shaded/Wire/Both/Normals", "Spin/Grid/Axes/Cull/Info inspector", "Iso/Front/Side/Top camera presets"))))
+                .put("features", JSONArray(listOf("Local 3D (GLES3 default + Canvas fallback)", "Native Offline Sculpt (touch ray-brush, Mirror X, Undo/Redo, Subdiv, Noise, Ground, Export GLB)", "SculptGL WebView fallback", "Open GLB/OBJ from phone (SAF)", "Delete model", "Shaded/Wire/Both/Normals", "Spin/Grid/Axes/Cull/Info inspector", "Iso/Front/Side/Top camera presets"))))
             .put(JSONObject().put("index", 3).put("id", "terminal").put("title", "Live Terminal")
                 .put("features", JSONArray(listOf("Filter chips (All/Errors/MCP/Godot)", "Scroll lock", "Search box", "Run shortcut", "Copy filtered logs", "Clear logs"))))
 
@@ -202,12 +205,26 @@ Run a full diagnostic pass on the active VibeGodot project:
    Fix any visual flaws before finishing!
 """.trimIndent()
 
+        val sculpting = """
+# Native 3D Sculpting Playbook (Offline GLB v2)
+Use `sculpt_batch` to build an entire detailed, multi-material `.glb` prop in **one MCP call**!
+- **Base & constructive parts (`primitive`)**:
+  - `sphere`, `icosphere` (`subdivisions: 0..4`), `box` (`size_x/y/z`, `subdivisions`), `cylinder` (`radius_top/bottom`, `height`), `cone`, `torus` (`major_radius`, `minor_radius`), `capsule`, `plane`
+  - `lathe`: `profile: [[r, y], ...]` spun around Y (great for pillars, cauldrons, pagodas, lanterns, vases, bottles)
+  - `tube`: `pts: [[x,y,z], ...]`, `radii: [r0, r1, ...]` (great for dragon coils, branches, horns, handles, cables)
+- **PBR Materials per part**: `material_name`, `color` (`#hex`), `metallic`, `roughness`, `emissive`, `emissive_strength`, `alpha`, `double_sided`.
+- **Organic sculpting**: `sculpt_brush` (`inflate|deflate|push|grab|smooth|flatten|pinch|crease|clay`, `symmetry_x/y/z`) and `sculpt_op` (`subdivide`, `noise_displace`, `smooth_all`, `auto_ground`, `center`, `scale`, `rotate`, `translate`, `set_material`).
+- **Limits**: Safe mobile cap of `60,000` triangles (`sculpt_info` reports current verts/tris/bounds/materials).
+- **Export**: `sculpt_export(path="res://assets/my_prop.glb", preview=true)` writes a compact, multi-material GLB v2 straight into the project and refreshes Tab 3!
+""".trimIndent()
+
         return when (normalized) {
             "overview" -> overview
             "workflows" -> workflows
             "schemas" -> schemas
             "open_world", "openworld", "hq", "map" -> openWorld
-            else -> listOf(overview, workflows, schemas, openWorld).joinToString("\n\n---\n\n")
+            "sculpting", "sculpt", "model", "glb" -> sculpting
+            else -> listOf(overview, workflows, schemas, openWorld, sculpting).joinToString("\n\n---\n\n")
         }
     }
 

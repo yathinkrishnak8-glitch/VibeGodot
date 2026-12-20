@@ -66,9 +66,12 @@ import com.vibegodot.app.mcp.McpState
 import com.vibegodot.app.viewer.GlbMeshData
 import com.vibegodot.app.viewer.GlbParser
 import com.vibegodot.app.viewer.GlbPreviewPane
+import com.vibegodot.app.viewer.SculptBrush
+import com.vibegodot.app.viewer.SculptEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 private fun queryDisplayName(context: android.content.Context, uri: Uri): String {
     var name: String? = null
@@ -97,6 +100,13 @@ fun ModelViewerTab(onShowMessage: (String) -> Unit) {
     var selectedModel by remember { mutableStateOf<String?>(null) }
     var currentMesh by remember { mutableStateOf<GlbMeshData>(GlbParser.defaultCube()) }
     var meshError by remember { mutableStateOf<String?>(null) }
+
+    var sculptBrush by remember { mutableStateOf(SculptBrush.INFLATE) }
+    var sculptTouchMode by remember { mutableStateOf(true) }
+    var sculptMirrorX by remember { mutableStateOf(true) }
+    var sculptRadius by remember { mutableStateOf(0.32f) }
+    var sculptMesh by remember { mutableStateOf<GlbMeshData>(SculptEngine.toGlbMeshData()) }
+    var sculptStatus by remember { mutableStateOf("") }
 
     var loadProgress by remember { mutableIntStateOf(0) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -143,6 +153,15 @@ fun ModelViewerTab(onShowMessage: (String) -> Unit) {
     }
 
     LaunchedEffect(mcpState.workspaceVersion) { refreshModelList() }
+
+    LaunchedEffect(mcpState.sculptVersion, mode) {
+        if (mode == "sculpt") {
+            val mesh = withContext(Dispatchers.Default) { SculptEngine.toGlbMeshData() }
+            sculptMesh = mesh
+            val info = SculptEngine.infoJson()
+            sculptStatus = "${info.optInt("vertexCount")}v • ${info.optInt("triangleCount")}t"
+        }
+    }
 
     LaunchedEffect(mcpState.requestedPreviewModel) {
         val req = mcpState.requestedPreviewModel ?: return@LaunchedEffect
@@ -194,11 +213,19 @@ fun ModelViewerTab(onShowMessage: (String) -> Unit) {
         ) {
             FilterChip(selected = mode == "local", onClick = { mode = "local" }, label = { Text("Local 3D") })
             FilterChip(
+                selected = mode == "sculpt",
+                onClick = {
+                    mode = "sculpt"
+                    sculptMesh = SculptEngine.toGlbMeshData()
+                },
+                label = { Text("Sculpt") }
+            )
+            FilterChip(
                 selected = mode == "sculptgl",
                 onClick = { errorMessage = null; mode = "sculptgl" },
-                label = { Text("SculptGL") }
+                label = { Text("Web") }
             )
-            if (mode == "local") {
+            if (mode == "local" || mode == "sculpt") {
                 FilterChip(
                     selected = useGles,
                     onClick = { useGles = !useGles },
@@ -277,6 +304,190 @@ fun ModelViewerTab(onShowMessage: (String) -> Unit) {
                     .fillMaxWidth()
                     .weight(1f)
             )
+        } else if (mode == "sculpt") {
+            // Brush & Touch Mode Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = sculptTouchMode,
+                    onClick = { sculptTouchMode = !sculptTouchMode },
+                    label = { Text(if (sculptTouchMode) "Touch: Sculpt" else "Touch: Orbit") }
+                )
+                FilterChip(
+                    selected = sculptMirrorX,
+                    onClick = { sculptMirrorX = !sculptMirrorX },
+                    label = { Text("Mirror X") }
+                )
+                listOf(
+                    SculptBrush.INFLATE,
+                    SculptBrush.DEFLATE,
+                    SculptBrush.SMOOTH,
+                    SculptBrush.FLATTEN,
+                    SculptBrush.PINCH,
+                    SculptBrush.CREASE,
+                    SculptBrush.CLAY
+                ).forEach { b ->
+                    FilterChip(
+                        selected = sculptBrush == b,
+                        onClick = {
+                            sculptBrush = b
+                            sculptTouchMode = true
+                        },
+                        label = { Text(b.label) }
+                    )
+                }
+            }
+
+            // Primitives, Ops & Export Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(selected = false, onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.Default) {
+                            SculptEngine.undo()
+                            sculptMesh = SculptEngine.toGlbMeshData()
+                        }
+                        McpState.notifySculptChanged()
+                    }
+                }, label = { Text("Undo") })
+                FilterChip(selected = false, onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.Default) {
+                            SculptEngine.redo()
+                            sculptMesh = SculptEngine.toGlbMeshData()
+                        }
+                        McpState.notifySculptChanged()
+                    }
+                }, label = { Text("Redo") })
+                FilterChip(selected = false, onClick = {
+                    scope.launch {
+                        val err = withContext(Dispatchers.Default) {
+                            runCatching {
+                                SculptEngine.applyOp("subdivide")
+                                sculptMesh = SculptEngine.toGlbMeshData()
+                            }.exceptionOrNull()?.message
+                        }
+                        if (err != null) onShowMessage(err) else McpState.notifySculptChanged()
+                    }
+                }, label = { Text("Subdiv") })
+                FilterChip(selected = false, onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.Default) {
+                            SculptEngine.applyOp("noise_displace", JSONObject().put("amplitude", 0.06).put("frequency", 3.5))
+                            sculptMesh = SculptEngine.toGlbMeshData()
+                        }
+                        McpState.notifySculptChanged()
+                    }
+                }, label = { Text("Noise") })
+                FilterChip(selected = false, onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.Default) {
+                            SculptEngine.applyOp("auto_ground")
+                            sculptMesh = SculptEngine.toGlbMeshData()
+                        }
+                        McpState.notifySculptChanged()
+                    }
+                }, label = { Text("Ground") })
+                FilterChip(selected = false, onClick = {
+                    sculptRadius = when {
+                        sculptRadius < 0.25f -> 0.32f
+                        sculptRadius < 0.45f -> 0.50f
+                        else -> 0.18f
+                    }
+                    onShowMessage("Brush radius: ${"%.2f".format(sculptRadius)}")
+                }, label = { Text("R:${"%.2f".format(sculptRadius)}") })
+                listOf(
+                    "Sphere" to "icosphere",
+                    "Box" to "box",
+                    "Cyl" to "cylinder",
+                    "Torus" to "torus",
+                    "Lathe" to "lathe"
+                ).forEach { (label, prim) ->
+                    FilterChip(selected = false, onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.Default) {
+                                SculptEngine.create("Sculpt$label", prim)
+                                sculptMesh = SculptEngine.toGlbMeshData()
+                            }
+                            McpState.notifySculptChanged()
+                            onShowMessage("New $label sculpt")
+                        }
+                    }, label = { Text(label) })
+                }
+                Button(onClick = {
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val bytes = SculptEngine.exportGlbBytes()
+                                val name = "assets/sculpt_${System.currentTimeMillis() / 1000}.glb"
+                                val file = ProjectWorkspace.writeBinaryFile(context, name, bytes)
+                                name to file.length()
+                            }
+                        }
+                        res.onSuccess { (rel, bytes) ->
+                            McpState.notifyWorkspaceChanged()
+                            refreshModelList()
+                            TerminalLogBuffer.append("[Sculpt] Exported res://$rel ($bytes bytes)")
+                            onShowMessage("Saved res://$rel (${bytes / 1024} KB)")
+                        }.onFailure { err ->
+                            onShowMessage("Export failed: ${err.message}")
+                        }
+                    }
+                }) { Text("Export GLB") }
+            }
+
+            GlbPreviewPane(
+                mesh = sculptMesh,
+                useGles = useGles,
+                sculptTouchEnabled = sculptTouchMode && useGles,
+                onSculptRay = { orig, dir, isStart ->
+                    scope.launch(Dispatchers.Default) {
+                        val hit = SculptEngine.brushAtNormalizedRay(
+                            rayOriginNorm = orig,
+                            rayDirNorm = dir,
+                            brush = sculptBrush,
+                            radius = sculptRadius,
+                            strength = 0.45f,
+                            symmetryX = sculptMirrorX,
+                            recordUndo = isStart
+                        )
+                        if (hit) {
+                            val updated = SculptEngine.toGlbMeshData()
+                            withContext(Dispatchers.Main) {
+                                sculptMesh = updated
+                            }
+                        }
+                    }
+                },
+                onGlesUnavailable = {
+                    useGles = false
+                    sculptTouchMode = false
+                    onShowMessage("GLES3 unavailable — switched to Canvas fallback")
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+            if (sculptStatus.isNotBlank()) {
+                Text(
+                    text = "Offline Sculpt ($sculptStatus) • AI live-synced via MCP sculpt_*",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF7CE0C3),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                )
+            }
         } else {
             if (loadProgress in 1..99) {
                 LinearProgressIndicator(progress = { loadProgress / 100f }, modifier = Modifier.fillMaxWidth())

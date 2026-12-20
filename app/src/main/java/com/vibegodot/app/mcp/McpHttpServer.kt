@@ -12,6 +12,8 @@ import com.vibegodot.app.core.SnapshotStore
 import com.vibegodot.app.core.TerminalLogBuffer
 import com.vibegodot.app.core.TextureOptimizer
 import com.vibegodot.app.viewer.GlbParser
+import com.vibegodot.app.viewer.SculptBrush
+import com.vibegodot.app.viewer.SculptEngine
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.cio.CIO
@@ -54,7 +56,7 @@ class McpHttpServer(
                     val payload = JSONObject()
                         .put("ok", true)
                         .put("server", "vibegodot-mcp")
-                        .put("version", "0.4.1")
+                        .put("version", "0.5.0")
                         .put("activeProject", ProjectManager.activeSlug(context))
                         .put("endpoint", "http://$host:$port/mcp")
                     call.respondText(payload.toString(), ContentType.Application.Json, HttpStatusCode.OK)
@@ -126,7 +128,7 @@ class McpHttpServer(
                         "serverInfo",
                         JSONObject()
                             .put("name", "vibegodot-mcp")
-                            .put("version", "0.4.1")
+                            .put("version", "0.5.0")
                     )
                     .put("instructions", McpGuide.INSTRUCTIONS_TEXT.trim())
 
@@ -159,7 +161,9 @@ class McpHttpServer(
                 "switch_project", "delete_project", "validate_project",
                 "list_snapshots", "rollback_snapshot",
                 "runtime_scene_tree", "runtime_get_node", "runtime_set_node",
-                "runtime_move_camera", "runtime_stats", "runtime_eval" -> callTool(method, params)
+                "runtime_move_camera", "runtime_stats", "runtime_eval",
+                "sculpt_create", "sculpt_add_part", "sculpt_brush", "sculpt_op",
+                "sculpt_batch", "sculpt_undo", "sculpt_redo", "sculpt_info", "sculpt_export" -> callTool(method, params)
 
                 else -> return rpcError(requestId, -32601, "Unknown method: $method")
             }
@@ -690,6 +694,47 @@ class McpHttpServer(
                 textOutput = res.toString()
             }
 
+            // Native offline 3D Sculpting Engine tools
+            "sculpt_create", "sculpt_add_part", "sculpt_brush", "sculpt_op",
+            "sculpt_undo", "sculpt_redo", "sculpt_info", "sculpt_export" -> {
+                val res = withContext(Dispatchers.Default) { executeSculptAction(name, args) }
+                isError = !res.optBoolean("ok", true)
+                textOutput = res.toString()
+            }
+
+            "sculpt_batch" -> {
+                val ops = args.optJSONArray("ops")
+                    ?: throw IllegalArgumentException("Missing required argument: ops (array of {tool, args})")
+                val results = JSONArray()
+                var failed = false
+                withContext(Dispatchers.Default) {
+                    for (i in 0 until ops.length()) {
+                        val step = ops.optJSONObject(i) ?: continue
+                        val tool = step.optString("tool", step.optString("op", "")).trim()
+                        val stepArgs = step.optJSONObject("args") ?: step
+                        val normalizedTool = if (tool.startsWith("sculpt_")) tool else "sculpt_$tool"
+                        val stepRes = try {
+                            executeSculptAction(normalizedTool, stepArgs)
+                        } catch (e: Exception) {
+                            failed = true
+                            JSONObject().put("ok", false).put("step", i).put("tool", normalizedTool)
+                                .put("error", e.message ?: e.javaClass.simpleName)
+                        }
+                        results.put(stepRes)
+                        if (failed) break
+                    }
+                }
+                val finalInfo = SculptEngine.infoJson()
+                McpState.notifySculptChanged()
+                isError = failed
+                textOutput = JSONObject()
+                    .put("ok", !failed)
+                    .put("stepsExecuted", results.length())
+                    .put("model", finalInfo)
+                    .put("lastResult", results.optJSONObject(results.length() - 1) ?: JSONObject.NULL)
+                    .toString()
+            }
+
             else -> {
                 isError = true
                 textOutput = "Unknown tool: $name"
@@ -797,6 +842,72 @@ class McpHttpServer(
                 .put("rotation_deg", prop("array", "[x, y, z]")), emptyList()))
             .put(toolDef("runtime_eval", "Evaluate a GDScript Expression against (root, tree, cam).", JSONObject()
                 .put("code", prop("string", "Expression string.")), listOf("code")))
+            .put(toolDef("sculpt_create", "Start a new offline 3D sculpt mesh (sphere, icosphere, box, cylinder, cone, torus, capsule, plane, lathe, tube) and sync live to Tab 3.", JSONObject()
+                .put("name", prop("string", "Model name."))
+                .put("primitive", prop("string", "sphere|icosphere|box|cylinder|cone|torus|capsule|plane|lathe|tube"))
+                .put("size", prop("number", "Uniform size (default 1.0)."))
+                .put("radius", prop("number", "Radius for sphere/cylinder/cone/capsule/tube."))
+                .put("height", prop("number", "Height for cylinder/cone/capsule."))
+                .put("segments", prop("integer", "Radial segments (default 24)."))
+                .put("rings", prop("integer", "Ring count (default 16)."))
+                .put("subdivisions", prop("integer", "Subdivisions for icosphere (0..4) or box/plane."))
+                .put("profile", prop("array", "For lathe: [[r, y], ...] profile points."))
+                .put("pts", prop("array", "For tube: [[x, y, z], ...] spine points."))
+                .put("radii", prop("array", "For tube: [r0, r1, ...] radii per point."))
+                .put("material_name", prop("string", "Material name."))
+                .put("color", prop("string", "Hex base color, e.g. #8B5A2B."))
+                .put("metallic", prop("number", "0..1 metallic factor."))
+                .put("roughness", prop("number", "0..1 roughness factor."))
+                .put("emissive", prop("string", "Optional emissive hex color."))
+                .put("emissive_strength", prop("number", "0..1 emissive intensity.")), listOf("primitive")))
+            .put(toolDef("sculpt_add_part", "Add a transformed multi-material primitive, lathe profile, or tube into the active sculpt model.", JSONObject()
+                .put("primitive", prop("string", "sphere|icosphere|box|cylinder|cone|torus|capsule|plane|lathe|tube"))
+                .put("position", prop("array", "[x, y, z] translation."))
+                .put("rotation_deg", prop("array", "[rx, ry, rz] degrees."))
+                .put("scale", prop("array", "[sx, sy, sz] scale."))
+                .put("size", prop("number", "Uniform size."))
+                .put("radius", prop("number", "Radius."))
+                .put("radius_top", prop("number", "Top radius for cylinder."))
+                .put("radius_bottom", prop("number", "Bottom radius for cylinder."))
+                .put("major_radius", prop("number", "Torus major radius."))
+                .put("minor_radius", prop("number", "Torus minor radius."))
+                .put("height", prop("number", "Height."))
+                .put("segments", prop("integer", "Segments."))
+                .put("rings", prop("integer", "Rings."))
+                .put("subdivisions", prop("integer", "Subdivisions."))
+                .put("cap", prop("boolean", "Cap cylinder/lathe ends (default true)."))
+                .put("profile", prop("array", "For lathe: [[r, y], ...]."))
+                .put("pts", prop("array", "For tube: [[x, y, z], ...]."))
+                .put("radii", prop("array", "For tube: [r0, r1, ...]."))
+                .put("material_name", prop("string", "PBR material name (creates or reuses)."))
+                .put("color", prop("string", "Hex base color."))
+                .put("metallic", prop("number", "0..1 metallic factor."))
+                .put("roughness", prop("number", "0..1 roughness factor."))
+                .put("emissive", prop("string", "Optional emissive hex color."))
+                .put("emissive_strength", prop("number", "0..1 emissive intensity."))
+                .put("alpha", prop("number", "0..1 opacity."))
+                .put("double_sided", prop("boolean", "Enable double-sided rendering.")), listOf("primitive")))
+            .put(toolDef("sculpt_brush", "Apply a 3D sculpt brush stroke with smooth falloff and optional XYZ mirror symmetry.", JSONObject()
+                .put("brush", prop("string", "inflate|deflate|push|grab|smooth|flatten|pinch|crease|clay"))
+                .put("center", prop("array", "[x, y, z] stroke center."))
+                .put("radius", prop("number", "Brush radius."))
+                .put("strength", prop("number", "Brush strength (-2..2, default 0.5)."))
+                .put("direction", prop("array", "[dx, dy, dz] for push/grab."))
+                .put("symmetry_x", prop("boolean", "Mirror across X axis."))
+                .put("symmetry_y", prop("boolean", "Mirror across Y axis."))
+                .put("symmetry_z", prop("boolean", "Mirror across Z axis.")), listOf("brush", "center")))
+            .put(toolDef("sculpt_op", "Run a global mesh operation on the active sculpt model.", JSONObject()
+                .put("op", prop("string", "subdivide|noise_displace|smooth_all|auto_ground|center|scale|translate|rotate|set_material|recompute_normals|rename"))
+                .put("params", prop("object", "Operation parameters (e.g. amplitude/frequency/octaves/seed, iterations/factor, ground_y, value, material_name/color/metallic/roughness).")), listOf("op")))
+            .put(toolDef("sculpt_batch", "Execute multiple sculpt steps in ONE MCP call (great for building detailed multi-part GLBs quickly).", JSONObject()
+                .put("ops", prop("array", "Ordered list of {tool: \"create|add_part|brush|op|export\", args: {...}}.")), listOf("ops")))
+            .put(toolDef("sculpt_undo", "Undo the last sculpt step.", JSONObject(), emptyList()))
+            .put(toolDef("sculpt_redo", "Redo the previously undone sculpt step.", JSONObject(), emptyList()))
+            .put(toolDef("sculpt_info", "Inspect current sculpt vertex/triangle count, bounds, materials, and undo depth.", JSONObject(), emptyList()))
+            .put(toolDef("sculpt_export", "Export active sculpt model as multi-material GLB v2 (default) or OBJ directly into res://assets/.", JSONObject()
+                .put("path", prop("string", "Output path (e.g. res://assets/dragon_pillar.glb)."))
+                .put("format", prop("string", "glb (default) or obj."))
+                .put("preview", prop("boolean", "Open Tab 3 viewer on exported file (default false).")), listOf("path")))
     }
 
     private fun prop(type: String, description: String): JSONObject =
@@ -809,6 +920,82 @@ class McpHttpServer(
             .put("name", name)
             .put("description", description)
             .put("inputSchema", JSONObject().put("type", "object").put("properties", props).put("required", reqArr))
+    }
+
+    private fun executeSculptAction(name: String, args: JSONObject): JSONObject {
+        val result = when (name) {
+            "sculpt_create" -> SculptEngine.create(
+                name = args.optString("name", "SculptModel"),
+                primitive = args.optString("primitive", "icosphere"),
+                args = args
+            )
+            "sculpt_add_part" -> SculptEngine.addPart(
+                primitive = args.optString("primitive", "sphere"),
+                args = args
+            )
+            "sculpt_brush" -> {
+                val brush = SculptBrush.fromId(args.optString("brush", "inflate"))
+                val center = SculptEngine.readVec3(args.optJSONArray("center"), 0f, 0f, 0f)
+                val radius = args.optDouble("radius", 0.35).toFloat()
+                val strength = args.optDouble("strength", 0.5).toFloat()
+                val dir = args.optJSONArray("direction")?.let { SculptEngine.readVec3(it, 0f, 1f, 0f) }
+                SculptEngine.applyBrush(
+                    brush = brush,
+                    center = center,
+                    radius = radius,
+                    strength = strength,
+                    direction = dir,
+                    symmetryX = args.optBoolean("symmetry_x", false),
+                    symmetryY = args.optBoolean("symmetry_y", false),
+                    symmetryZ = args.optBoolean("symmetry_z", false),
+                    recordUndo = true
+                )
+            }
+            "sculpt_op" -> {
+                val op = args.optString("op", "")
+                val params = args.optJSONObject("params") ?: args
+                SculptEngine.applyOp(op, params)
+            }
+            "sculpt_undo" -> SculptEngine.undo()
+            "sculpt_redo" -> SculptEngine.redo()
+            "sculpt_info" -> SculptEngine.infoJson()
+            "sculpt_export" -> {
+                val rawPath = args.optString("path", "res://assets/sculpt_model.glb")
+                val fmt = args.optString("format", rawPath.substringAfterLast('.', "glb")).lowercase()
+                val normalizedPath = if (rawPath.endsWith(".glb", true) || rawPath.endsWith(".obj", true)) {
+                    rawPath
+                } else {
+                    "$rawPath.$fmt"
+                }
+                val rel = ProjectWorkspace.normalizeRelativePath(normalizedPath)
+                val file = if (fmt == "obj") {
+                    val objText = SculptEngine.exportObjString()
+                    ProjectWorkspace.writeTextFile(context, rel, objText)
+                } else {
+                    val bytes = SculptEngine.exportGlbBytes()
+                    ProjectWorkspace.writeBinaryFile(context, rel, bytes)
+                }
+                val sizeBytes = file.length()
+                val info = SculptEngine.infoJson()
+                McpState.notifyWorkspaceChanged()
+                if (args.optBoolean("preview", false)) {
+                    McpState.requestModelPreview("res://$rel")
+                }
+                TerminalLogBuffer.append("[Sculpt] Exported res://$rel ($sizeBytes bytes, ${info.optInt("triangleCount")} tris)")
+                JSONObject()
+                    .put("ok", true)
+                    .put("path", "res://$rel")
+                    .put("format", fmt)
+                    .put("bytes", sizeBytes)
+                    .put("vertexCount", info.optInt("vertexCount"))
+                    .put("triangleCount", info.optInt("triangleCount"))
+            }
+            else -> throw IllegalArgumentException("Unknown sculpt tool: $name")
+        }
+        if (name != "sculpt_info") {
+            McpState.notifySculptChanged()
+        }
+        return result
     }
 
     private fun parseTabIndex(raw: String): Int? = when (raw.trim().lowercase()) {

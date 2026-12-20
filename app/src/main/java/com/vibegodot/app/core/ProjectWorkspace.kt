@@ -185,6 +185,19 @@ object ProjectWorkspace {
         return target
     }
 
+    fun writeBinaryFile(context: Context, path: String, bytes: ByteArray): File {
+        val target = resolveSafePath(context, path)
+        val root = ensureSeeded(context).canonicalFile
+        if (target == root) {
+            throw IllegalArgumentException("Invalid file path: $path")
+        }
+        val rel = target.relativeTo(root).path.replace(File.separatorChar, '/')
+        SnapshotStore.recordBeforeWrite(context, rel, target)
+        target.parentFile?.mkdirs()
+        target.writeBytes(bytes)
+        return target
+    }
+
     fun readTextFile(context: Context, path: String): String {
         val target = resolveSafePath(context, path)
         if (!target.exists() || !target.isFile) {

@@ -28,9 +28,12 @@ class GlbGlSurfaceView(
 
     val glRenderer = ModelGlRenderer(onError)
 
+    @Volatile var sculptTouchEnabled = false
+
     private var lastX = 0f
     private var lastY = 0f
     private var userInteracted: (() -> Unit)? = null
+    private var sculptRayCallback: ((FloatArray, FloatArray, Boolean) -> Unit)? = null
 
     private val scaleDetector = ScaleGestureDetector(
         context,
@@ -53,6 +56,10 @@ class GlbGlSurfaceView(
         userInteracted = callback
     }
 
+    fun setOnSculptRay(callback: ((FloatArray, FloatArray, Boolean) -> Unit)?) {
+        sculptRayCallback = callback
+    }
+
     fun setMesh(mesh: GlbMeshData) {
         queueEvent { glRenderer.uploadMesh(mesh) }
     }
@@ -64,13 +71,25 @@ class GlbGlSurfaceView(
                 parent?.requestDisallowInterceptTouchEvent(true)
                 lastX = event.x
                 lastY = event.y
+                if (sculptTouchEnabled && event.pointerCount == 1) {
+                    userInteracted?.invoke()
+                    glRenderer.unprojectRay(event.x, event.y, width, height)?.let { (orig, dir) ->
+                        sculptRayCallback?.invoke(orig, dir, true)
+                    }
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
-                    val dx = event.x - lastX
-                    val dy = event.y - lastY
-                    glRenderer.orbitBy(dx * 0.008f, dy * 0.008f)
-                    userInteracted?.invoke()
+                    if (sculptTouchEnabled) {
+                        glRenderer.unprojectRay(event.x, event.y, width, height)?.let { (orig, dir) ->
+                            sculptRayCallback?.invoke(orig, dir, false)
+                        }
+                    } else {
+                        val dx = event.x - lastX
+                        val dy = event.y - lastY
+                        glRenderer.orbitBy(dx * 0.008f, dy * 0.008f)
+                        userInteracted?.invoke()
+                    }
                 }
                 lastX = event.x
                 lastY = event.y
@@ -132,6 +151,35 @@ class ModelGlRenderer(
     private val modelMatrix = FloatArray(16)
     private val vpMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
+    private val vpLock = Any()
+    private val lastVpSnapshot = FloatArray(16)
+    @Volatile private var hasVpSnapshot = false
+
+    fun unprojectRay(touchX: Float, touchY: Float, viewW: Int, viewH: Int): Pair<FloatArray, FloatArray>? {
+        if (viewW <= 1 || viewH <= 1 || !hasVpSnapshot) return null
+        val vpCopy = FloatArray(16)
+        synchronized(vpLock) { lastVpSnapshot.copyInto(vpCopy) }
+        val inv = FloatArray(16)
+        if (!Matrix.invertM(inv, 0, vpCopy, 0)) return null
+
+        val ndcX = (2f * touchX) / viewW - 1f
+        val ndcY = 1f - (2f * touchY) / viewH
+        val near = floatArrayOf(ndcX, ndcY, -1f, 1f)
+        val far = floatArrayOf(ndcX, ndcY, 1f, 1f)
+        val worldNear = FloatArray(4)
+        val worldFar = FloatArray(4)
+        Matrix.multiplyMV(worldNear, 0, inv, 0, near, 0)
+        Matrix.multiplyMV(worldFar, 0, inv, 0, far, 0)
+        if (kotlin.math.abs(worldNear[3]) < 1e-6f || kotlin.math.abs(worldFar[3]) < 1e-6f) return null
+
+        val ox = worldNear[0] / worldNear[3]
+        val oy = worldNear[1] / worldNear[3]
+        val oz = worldNear[2] / worldNear[3]
+        val fx = worldFar[0] / worldFar[3]
+        val fy = worldFar[1] / worldFar[3]
+        val fz = worldFar[2] / worldFar[3]
+        return floatArrayOf(ox, oy, oz) to floatArrayOf(fx - ox, fy - oy, fz - oz)
+    }
 
     fun orbitBy(dx: Float, dy: Float) {
         rotY += dx
@@ -204,6 +252,10 @@ class ModelGlRenderer(
         Matrix.setLookAtM(viewMatrix, 0, cx, cy, cz, 0f, 0f, 0f, 0f, 1f, 0f)
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+        synchronized(vpLock) {
+            vpMatrix.copyInto(lastVpSnapshot)
+            hasVpSnapshot = true
+        }
         Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
 
         if (showGrid) drawGrid()

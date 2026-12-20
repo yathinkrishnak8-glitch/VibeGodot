@@ -19,7 +19,8 @@ data class McpUiState(
     val requestedPreviewModel: String? = null,
     val requestedTab: Int? = null,
     val pendingFeedbackCount: Int = 0,
-    val lastFeedbackId: String? = null
+    val lastFeedbackId: String? = null,
+    val sculptVersion: Int = 0
 )
 
 object McpState {
@@ -44,6 +45,10 @@ object McpState {
 
     fun notifyWorkspaceChanged() {
         _state.update { it.copy(workspaceVersion = it.workspaceVersion + 1) }
+    }
+
+    fun notifySculptChanged() {
+        _state.update { it.copy(sculptVersion = it.sculptVersion + 1) }
     }
 
     fun requestModelPreview(resPath: String) {
