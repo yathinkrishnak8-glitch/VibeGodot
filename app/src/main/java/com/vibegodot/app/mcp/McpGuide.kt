@@ -27,7 +27,8 @@ Key rules:
 - **Skeleton / Bone / Animation Control**: Inspect and edit any loaded GLB rig live via `runtime_get_skeleton()`, `runtime_set_bone(bone, position?, rotation_deg?, scale?)`, and `runtime_play_anim(animation, action?, speed?, seek?)`.
 - **2-Way In-Run Sidebar Chat**: Read user requests sent from the collapsible **LAB -> CHAT** drawer with `get_agent_messages()` and answer directly back inside the runner UI with `reply_to_agent_chat(text, status)`.
 - **Godot Folder Convention**: Use `category` on `upload_asset`/`sculpt_export` (`character|vehicle|prop|env|texture|audio|shader|script|scene|data`) to keep `res://` organized cleanly.
-- Call get_app_guide(topic="sandbox") or get_app_guide(topic="sculpting") or get_app_guide(topic="open_world") or get_ui_map() before large tasks.
+- **Performance & Extension Rule**: Prefer `.gdshader` for GPU visuals (terrain, wind, water), strictly typed `GDScript` + `MultiMeshInstance3D` for logic/scatter, and GDScript `res://addons/` for helpers. Only port/translate a hot loop to C++ GDExtension (`arm64-v8a` via GitHub Actions) when explicitly requested or when `runtime_stats()` proves a CPU bottleneck.
+- Call get_app_guide(topic="performance") or get_app_guide(topic="sandbox") or get_app_guide(topic="sculpting") or get_app_guide(topic="open_world") or get_ui_map() before large tasks.
 - Standard build loop: get_project_info -> validate_project -> edit scripts/level.json/models -> run_scene -> wait ~3-4s -> get_terminal_logs -> runtime_stats / runtime_scene_tree -> runtime_move_camera + capture_viewport from multiple angles -> fix errors -> runtime_set_node for live tweaks.
 - To inspect the VibeGodot app UI itself (MCP, Editor, Viewer GLES3/Canvas, Terminal), use navigate_tab(tab) and capture_app_screen(tab).
 """
@@ -39,6 +40,7 @@ Key rules:
         .put(resource("vibegodot://guide/open_world", "HQ Open-World Map Playbook", "How to build a high-quality mobile open-world map in Godot 4.3 GL Compatibility.", "text/markdown"))
         .put(resource("vibegodot://guide/sculpting", "Native 3D Sculpting Playbook", "How to sculpt detailed multi-material GLB v2 props offline via sculpt_* MCP tools.", "text/markdown"))
         .put(resource("vibegodot://guide/sandbox", "Sandbox Test Lab, Physics, Skeletons & Sidebar Guide", "How to test characters/vehicles/props, switch physics engines, add custom sidebar sliders, edit bones/animations, and use 2-way chat.", "text/markdown"))
+        .put(resource("vibegodot://guide/performance", "Performance, gdshader & Extension Decision Guide", "When to use .gdshader, typed GDScript, Godot 4.3 addons, or C++/Rust GDExtension on Android 15.", "text/markdown"))
 
     fun readResource(uri: String): JSONObject {
         val topic = when (uri.trim()) {
@@ -48,6 +50,7 @@ Key rules:
             "vibegodot://guide/open_world" -> "open_world"
             "vibegodot://guide/sculpting" -> "sculpting"
             "vibegodot://guide/sandbox" -> "sandbox"
+            "vibegodot://guide/performance" -> "performance"
             else -> throw IllegalArgumentException("Unknown resource URI: $uri")
         }
         return JSONObject().put(
@@ -262,6 +265,26 @@ res://shaders/ | res://data/ (level.json, physics_presets.json, sandbox_session.
 ```
 """.trimIndent()
 
+        val performance = """
+# Performance, `.gdshader` & Extension Decision Guide (Android 15)
+Pick the **lightest layer** that hits target FPS on low-end mobile (Adreno 612, `gl_compatibility`):
+
+1. **`.gdshader` (GPU first — zero rebuild)**:
+   - Best for terrain triplanar blending, wind-sway foliage cards, animated water/foam, rim light, atmospheric fog, stylized shading.
+   - Store under `res://shaders/`. Avoid desktop-only features (SDFGI, SSAO, volumetric fog).
+2. **Typed `GDScript` + `MultiMeshInstance3D` (default)**:
+   - Always use explicit static types (`var x: float`, `Vector3`, `PackedFloat32Array`) so code runs fast *and* translates 1-to-1 to C++ if a bottleneck ever appears.
+   - Target `< 80–120` draw calls, `100k–250k` visible tris, `512px` compressed textures (`upload_asset(optimize=true, max_size=512)`).
+3. **Godot 4.3 Asset Library Addons (`res://addons/`)**:
+   - Pure GDScript plugins/shaders hot-load with zero APK rebuild. Check Godot 4.3 + `gl_compatibility` support before using.
+4. **C++ / Rust GDExtension (`arm64-v8a` `.so` via GitHub Actions)**:
+   - **Only use when explicitly requested OR when `runtime_stats()` proves a CPU bottleneck** (e.g., open-world chunk streaming, custom vehicle/destruction physics, hundreds of AI bots).
+   - Port only the hot loop (50–150 lines), never the whole engine. On Android 15, native `.so` modules must be compiled in GitHub Actions into `app/src/main/jniLibs/arm64-v8a/` (never executed from `filesDir`).
+5. **3D Asset Selection**:
+   - `sculta_eval` (Rust CAD) -> hard-surface cars, buildings, archways, weapons, Booleans.
+   - `sculpt_batch` / `sculpt_*` -> organic rocks, boulders, tree trunks, creatures, touch edits.
+""".trimIndent()
+
         return when (normalized) {
             "overview" -> overview
             "workflows" -> workflows
@@ -269,7 +292,8 @@ res://shaders/ | res://data/ (level.json, physics_presets.json, sandbox_session.
             "open_world", "openworld", "hq", "map" -> openWorld
             "sculpting", "sculpt", "model", "glb" -> sculpting
             "sandbox", "physics", "skeleton", "lab", "chat" -> sandbox
-            else -> listOf(overview, workflows, schemas, openWorld, sculpting, sandbox).joinToString("\n\n---\n\n")
+            "performance", "shader", "gdshader", "cpp", "extension", "extensions" -> performance
+            else -> listOf(overview, workflows, schemas, openWorld, sculpting, sandbox, performance).joinToString("\n\n---\n\n")
         }
     }
 
